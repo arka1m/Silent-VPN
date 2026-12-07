@@ -139,6 +139,8 @@ export interface AdminOverview {
   total_rx_bytes: number;
   total_tx_bytes: number;
   open_tickets: number;
+  total_downloads: number;
+  downloads_by_platform: Record<string, number>;
 }
 
 export interface AuditLogRecord {

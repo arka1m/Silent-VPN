@@ -34,8 +34,9 @@ A production-oriented, multi-transport VPN platform powered by **WireGuard**, **
 - **Leak Defense:** Tunnel-bound `Unbound` local DNS resolver, QUIC UDP/443 blackhole routing, and OS-level Kill Switch / IPv6 leak blueprints.
 
 ### Full-Stack Platform
-- **Web Platform, Download Center & Dashboards (`frontend/`):** 17-route dark cybersecurity website (React 19, TypeScript, Vite, Tailwind CSS) including interactive SVG world map, cross-platform Download Center (`/download` for Windows, macOS, Linux & Android setup), 1-Click Auto-Connect Dashboard, Stealth Transport selector, Device Key manager, Support center, and RBAC-protected Admin Console with user role promotion (`Make Admin` / `Revoke Admin`).
-- **Control Plane API (`backend/`):** FastAPI with **Argon2id** password hashing, short-lived JWTs + single-use rotating refresh tokens, sliding-window rate limiting, `/32` IPAM IP allocation, Curve25519 public-key validation, tier-aware `/servers/fastest` selection, multi-platform `/downloads/client` archive streaming, support ticket persistence, and immutable admin audit logs.
+- **Web Platform, Download Center & Dashboards (`frontend/`):** 17-route dark cybersecurity website (React 19, TypeScript, Vite, Tailwind CSS) including interactive SVG world map, cross-platform Download Center (`/download` for Windows, macOS, Linux & Android setup), 1-Click Auto-Connect Dashboard, 1-Tap Android QR + `v2rayNG` URI provisioning, Stealth Transport selector, Device Key manager, Support center, and RBAC-protected Admin Console with user role promotion (`Make Admin` / `Revoke Admin`) and client download telemetry.
+- **Control Plane API (`backend/`):** FastAPI with **Argon2id** password hashing, short-lived JWTs + single-use rotating refresh tokens, sliding-window rate limiting, `/32` IPAM IP allocation, Curve25519 public-key validation, tier-aware `/servers/fastest` selection, download count tracking, private admin billing/webhook handlers, support ticket persistence, and immutable admin audit logs.
+- **Native Android App (`android/`):** Kotlin Material3 `VpnService` client (`MainActivity.kt` + `SilentVpnTunnelService.kt`) with on-device BouncyCastle X25519 keygen, 1-Click Auto-Connect, `v2rayNG` URI sharing, and automated GitHub Actions `.apk` CI workflow (`.github/workflows/android-apk.yml`).
 - **Local In-App Engine (`desktop/`):** Loopback daemon (`127.0.0.1:41990`) providing local Curve25519 key storage (`~/.silentvpn/keys/`), one-click `Xray-core` installer (Windows, macOS Apple Silicon/Intel, Linux x64/ARM64) with live progress, real process-based tunnel control, and live public IP verification.
 - **Exit Node Automation (`vpn-server/`, `infra/`):** Hardening scripts (`ufw`, `fail2ban`, `sshd`), WireGuard + `Unbound` setup, anti-DPI stack installer, and `node_agent.py` syncing WireGuard peers + Xray/SS2022 credentials with live CPU/RAM/bandwidth telemetry.
 
@@ -50,13 +51,13 @@ silent-vpn/
 ├── desktop/                   # Local in-app VPN daemon (127.0.0.1:41990) & multi-transport CLI
 ├── vpn-server/                # Ubuntu 24.04 WireGuard, VLESS-REALITY & SS2022 provisioning + Node Agent
 ├── infra/                     # Ubuntu initial server hardening & security audit scripts
-├── android/                   # Android VpnService + WireGuard GoBackend blueprint
+├── android/                   # Native Kotlin Android VpnService app & Gradle APK project
 ├── database/                  # PostgreSQL 16 schema (schema.sql)
 ├── docker/                    # Backend & Frontend Dockerfiles
 ├── nginx/                     # Reverse proxy & SPA/API routing config
-├── scripts/                   # Admin promotion CLI & one-command verification suite
+├── scripts/                   # Admin promotion CLI, release packager & verification suite
 ├── tests/                     # Security, local daemon, and Node Agent integration tests
-├── docs/                      # Architecture (ARCHITECTURE.md) & Local VM Guide (VM_SETUP.md)
+├── docs/                      # Architecture, VM setup, Private Monetization & site screenshots
 ├── docker-compose.yml         # PostgreSQL 16 + Redis 7 + FastAPI + Nginx stack
 ├── Start-SilentVPN.bat        # One-click Windows local stack launcher
 ├── .env.example               # Safe environment variable template

@@ -119,5 +119,9 @@ describe('SILENT VPN Frontend', () => {
       'href',
       expect.stringContaining('/downloads/silent-vpn-all.zip')
     );
+    expect(screen.getByRole('link', { name: /1-Tap Android Connect/i })).toHaveAttribute(
+      'href',
+      '/dashboard/devices?quick=android'
+    );
   });
 });

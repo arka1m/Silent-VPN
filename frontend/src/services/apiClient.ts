@@ -342,3 +342,14 @@ export function fetchAdminVmCommand(
     accessToken
   );
 }
+
+export function trackClientDownload(
+  platform: 'windows' | 'macos' | 'linux' | 'android' | 'all'
+): void {
+  fetch(`${API_BASE_URL}/downloads/track`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ platform }),
+    keepalive: true,
+  }).catch(() => undefined);
+}

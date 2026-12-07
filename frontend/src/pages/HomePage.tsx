@@ -15,6 +15,7 @@ import {
 import { CORE_FEATURES, PLANNED_SERVER_LOCATIONS } from '../data/vpnCatalog';
 import { StatusBadge } from '../components/StatusBadge';
 import { WorldMap } from '../components/WorldMap';
+import { trackClientDownload } from '../services/apiClient';
 
 const BASE_PREFIX = import.meta.env.BASE_URL.endsWith('/')
   ? import.meta.env.BASE_URL
@@ -204,15 +205,16 @@ export const HomePage: React.FC = () => {
             </p>
             <div className="flex flex-wrap gap-2.5 pt-1">
               {[
-                { label: 'Windows (.zip)', file: 'silent-vpn-windows.zip' },
-                { label: 'macOS (.zip)', file: 'silent-vpn-mac.zip' },
-                { label: 'Linux (.zip)', file: 'silent-vpn-linux.zip' },
-                { label: 'Android Guide', file: 'silent-vpn-android.zip' },
+                { label: 'Windows (.zip)', file: 'silent-vpn-windows.zip', platform: 'windows' as const },
+                { label: 'macOS (.zip)', file: 'silent-vpn-mac.zip', platform: 'macos' as const },
+                { label: 'Linux (.zip)', file: 'silent-vpn-linux.zip', platform: 'linux' as const },
+                { label: 'Android Guide', file: 'silent-vpn-android.zip', platform: 'android' as const },
               ].map((item) => (
                 <a
                   key={item.file}
                   href={`${BASE_PREFIX}downloads/${item.file}`}
                   download={item.file}
+                  onClick={() => trackClientDownload(item.platform)}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-[#040706] px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:border-[#00ff88] hover:text-[#00ff88]"
                 >
                   <Download className="h-3.5 w-3.5" />

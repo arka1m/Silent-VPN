@@ -240,6 +240,43 @@ class AdminOverviewResponse(BaseModel):
     total_rx_bytes: int
     total_tx_bytes: int
     open_tickets: int
+    total_downloads: int = 0
+    downloads_by_platform: dict[str, int] = Field(default_factory=dict)
+
+
+class DownloadTrackRequest(BaseModel):
+    platform: Literal["windows", "macos", "linux", "android", "all"]
+
+
+class AdminBillingActivateRequest(BaseModel):
+    email: EmailStr
+    plan_tier: Literal["free", "premium"] = "premium"
+    amount_cents: int = Field(ge=0)
+    currency: str = Field(default="USD", min_length=3, max_length=12)
+    payment_provider: str = Field(default="manual", min_length=2, max_length=40)
+    external_reference: str = Field(min_length=3, max_length=128)
+    notes: str = Field(default="", max_length=500)
+
+
+class BillingOrderPrivateRecord(BaseModel):
+    id: int
+    user_id: int
+    plan_tier: str
+    amount_cents: int
+    currency: str
+    payment_provider: str
+    external_reference: str
+    status: str
+    notes: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class PrivateLedgerResponse(BaseModel):
+    total_paid_orders: int
+    totals_by_currency_cents: dict[str, int]
+    orders: list[BillingOrderPrivateRecord]
 
 
 class AuditLogPublic(BaseModel):

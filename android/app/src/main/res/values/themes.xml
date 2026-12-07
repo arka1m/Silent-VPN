@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.SilentVpn" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/neon_emerald</item>
+        <item name="colorOnPrimary">@color/obsidian</item>
+        <item name="android:windowBackground">@color/obsidian</item>
+        <item name="android:statusBarColor">@color/obsidian</item>
+    </style>
+</resources>

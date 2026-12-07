@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Activity, Cpu, Database, Lock, RefreshCw, Server, ShieldAlert, Users } from 'lucide-react';
+import { Activity, Cpu, Database, Download, Lock, RefreshCw, Search, ShieldAlert, Users } from 'lucide-react';
 import { StatusBadge } from '../components/StatusBadge';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -32,6 +32,7 @@ export const AdminPage: React.FC = () => {
   const [tickets, setTickets] = useState<SupportTicketRecord[]>([]);
   const [vmCommand, setVmCommand] = useState<string>('');
   const [vmServerId, setVmServerId] = useState<string>('sg-sin-01');
+  const [userSearch, setUserSearch] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
 
   const isAdmin = Boolean(isAuthenticated && user?.role === 'admin' && accessToken);
@@ -163,10 +164,12 @@ export const AdminPage: React.FC = () => {
             subtext: overview ? 'Live Backend Query' : 'Awaiting Admin JWT',
           },
           {
-            label: 'Online Exit Nodes',
-            icon: Server,
-            value: overview ? `${overview.online_servers} / ${overview.total_servers}` : '0 / 5',
-            subtext: overview ? 'Live Backend Query' : 'Awaiting Admin JWT',
+            label: 'Total Client Downloads',
+            icon: Download,
+            value: overview ? String(overview.total_downloads) : '--',
+            subtext: overview
+              ? `Win: ${overview.downloads_by_platform?.windows ?? 0} · Mac: ${overview.downloads_by_platform?.macos ?? 0} · Linux: ${overview.downloads_by_platform?.linux ?? 0} · Android: ${overview.downloads_by_platform?.android ?? 0}`
+              : 'Awaiting Admin JWT',
           },
           {
             label: 'Cluster CPU / RAM',
@@ -175,7 +178,7 @@ export const AdminPage: React.FC = () => {
               overview && overview.avg_cpu_percent !== null
                 ? `${overview.avg_cpu_percent}% / ${overview.avg_ram_percent}%`
                 : '-- / --',
-            subtext: overview ? 'Live Backend Query' : 'Awaiting Admin JWT',
+            subtext: overview ? `Live Nodes: ${overview.online_servers}/${overview.total_servers}` : 'Awaiting Admin JWT',
           },
         ].map(({ label, icon: Icon, value, subtext }) => (
           <div key={label} className="rounded-2xl border border-emerald-500/15 bg-[#08120e] p-5">
@@ -204,8 +207,23 @@ export const AdminPage: React.FC = () => {
                 </span>
               )}
             </div>
+            <div className="relative mb-3">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-zinc-500" />
+              <input
+                type="search"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search user email to promote Admin or switch plan..."
+                aria-label="Search users"
+                className="w-full rounded-xl border border-emerald-500/20 bg-[#040706] py-2 pl-8 pr-3 text-xs text-white placeholder:text-zinc-500 focus:border-[#00ff88] focus:outline-none"
+              />
+            </div>
             <div className="space-y-2.5">
-              {users.map((u) => {
+              {users
+                .filter((u) =>
+                  !userSearch.trim() ? true : u.email.toLowerCase().includes(userSearch.trim().toLowerCase())
+                )
+                .map((u) => {
                 const isSelf = u.id === user?.id;
                 return (
                   <div

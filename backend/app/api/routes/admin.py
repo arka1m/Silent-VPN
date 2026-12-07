@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import record_audit_log, require_admin
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.models.entities import AuditLog, Device, SupportTicket, User, VpnServer
+from app.models.entities import AuditLog, Device, DownloadEvent, SupportTicket, User, VpnServer
 from app.schemas.api import (
     AdminOverviewResponse,
     AdminServerProvisionRequest,
@@ -57,6 +57,23 @@ def admin_overview(
         or 0
     )
 
+    dl_rows = db.execute(
+        select(DownloadEvent.platform, func.count()).group_by(DownloadEvent.platform)
+    ).all()
+    downloads_by_platform: dict[str, int] = {
+        "windows": 0,
+        "macos": 0,
+        "linux": 0,
+        "android": 0,
+        "all": 0,
+    }
+    total_downloads = 0
+    for plat, cnt in dl_rows:
+        count_val = int(cnt or 0)
+        total_downloads += count_val
+        key = str(plat or "all")
+        downloads_by_platform[key] = downloads_by_platform.get(key, 0) + count_val
+
     return AdminOverviewResponse(
         total_users=int(total_users),
         admin_users=int(admin_users),
@@ -70,6 +87,8 @@ def admin_overview(
         total_rx_bytes=int(total_rx),
         total_tx_bytes=int(total_tx),
         open_tickets=int(open_tickets),
+        total_downloads=total_downloads,
+        downloads_by_platform=downloads_by_platform,
     )
 
 

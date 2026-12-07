@@ -613,3 +613,168 @@ def test_cors_and_private_network_access_for_github_pages():
     assert preflight.status_code == 200
     assert preflight.headers.get("access-control-allow-origin") == "https://arka1m.github.io"
     assert preflight.headers.get("access-control-allow-private-network") == "true"
+
+
+def test_download_tracking_and_admin_counts():
+    # Web tracking beacon + direct download route increment counts
+    t1 = client.post("/api/v1/downloads/track", json={"platform": "windows"})
+    assert t1.status_code == 200
+    assert t1.json()["status"] == "recorded"
+
+    t2 = client.post("/api/v1/downloads/track", json={"platform": "android"})
+    assert t2.status_code == 200
+
+    assert client.get("/api/v1/downloads/silent-vpn-mac.zip").status_code == 200
+
+    # Create admin and verify overview exposes total_downloads & breakdown cleanly
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Downloads Admin",
+            "email": "dladmin@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    ).json()
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.email == "dladmin@example.com").first()
+        u.role = "admin"
+        db.commit()
+    finally:
+        db.close()
+
+    ov = client.get(
+        "/api/v1/admin/overview",
+        headers={"Authorization": f"Bearer {reg['access_token']}"},
+    )
+    assert ov.status_code == 200
+    body = ov.json()
+    assert body["total_downloads"] == 3
+    assert body["downloads_by_platform"]["windows"] == 1
+    assert body["downloads_by_platform"]["android"] == 1
+    assert body["downloads_by_platform"]["macos"] == 1
+
+
+def test_private_billing_admin_activation_and_webhook(monkeypatch):
+    import hashlib
+    import hmac
+    import json
+
+    owner = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Owner",
+            "email": "ownerbilling@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    ).json()
+    buyer = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Buyer One",
+            "email": "buyer1@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    ).json()
+    buyer2 = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Buyer Two",
+            "email": "buyer2@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    ).json()
+
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.email == "ownerbilling@example.com").first()
+        u.role = "admin"
+        db.commit()
+    finally:
+        db.close()
+
+    owner_headers = {"Authorization": f"Bearer {owner['access_token']}"}
+    buyer_headers = {"Authorization": f"Bearer {buyer['access_token']}"}
+
+    # Regular users are strictly blocked from private billing ledger & manual activation
+    assert client.get("/api/v1/billing/private-ledger", headers=buyer_headers).status_code == 403
+    assert (
+        client.post(
+            "/api/v1/billing/activate-user",
+            headers=buyer_headers,
+            json={
+                "email": "buyer1@example.com",
+                "amount_cents": 499,
+                "currency": "USD",
+                "payment_provider": "upi",
+                "external_reference": "FAKE-1",
+            },
+        ).status_code
+        == 403
+    )
+
+    # Admin records manual payment -> Buyer 1 becomes Pro
+    act = client.post(
+        "/api/v1/billing/activate-user",
+        headers=owner_headers,
+        json={
+            "email": "buyer1@example.com",
+            "plan_tier": "premium",
+            "amount_cents": 499,
+            "currency": "USD",
+            "payment_provider": "upi",
+            "external_reference": "UPI-TXN-2026-001",
+            "notes": "Direct monthly Pro upgrade",
+        },
+    )
+    assert act.status_code == 200
+    assert act.json()["amount_cents"] == 499
+
+    sub1 = client.get("/api/v1/users/me/subscription", headers=buyer_headers)
+    assert sub1.json()["plan_tier"] == "premium"
+
+    # Webhook rejects when unconfigured (503), then validates HMAC-SHA256 when configured
+    assert client.post("/api/v1/billing/webhook", json={"event": "payment.succeeded"}).status_code == 503
+
+    monkeypatch.setenv("PAYMENT_WEBHOOK_SECRET", "super-secret-webhook-signing-key-999")
+    get_settings.cache_clear()
+    try:
+        payload_bytes = json.dumps(
+            {
+                "event": "payment.succeeded",
+                "email": "buyer2@example.com",
+                "amount_cents": 799,
+                "currency": "USD",
+                "provider": "stripe",
+                "external_reference": "pi_3ABC123",
+            }
+        ).encode("utf-8")
+
+        bad = client.post(
+            "/api/v1/billing/webhook",
+            content=payload_bytes,
+            headers={"Content-Type": "application/json", "X-Billing-Signature": "deadbeef"},
+        )
+        assert bad.status_code == 401
+
+        sig = hmac.new(b"super-secret-webhook-signing-key-999", payload_bytes, hashlib.sha256).hexdigest()
+        ok = client.post(
+            "/api/v1/billing/webhook",
+            content=payload_bytes,
+            headers={"Content-Type": "application/json", "X-Billing-Signature": sig},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["status"] == "activated"
+
+        sub2 = client.get(
+            "/api/v1/users/me/subscription",
+            headers={"Authorization": f"Bearer {buyer2['access_token']}"},
+        )
+        assert sub2.json()["plan_tier"] == "premium"
+
+        ledger = client.get("/api/v1/billing/private-ledger", headers=owner_headers)
+        assert ledger.status_code == 200
+        assert ledger.json()["total_paid_orders"] == 2
+        assert ledger.json()["totals_by_currency_cents"]["USD"] == 1298
+    finally:
+        get_settings.cache_clear()

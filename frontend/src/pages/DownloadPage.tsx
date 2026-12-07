@@ -13,6 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { StatusBadge } from '../components/StatusBadge';
+import { trackClientDownload } from '../services/apiClient';
 
 interface PlatformCard {
   id: 'windows' | 'macos' | 'linux' | 'android';
@@ -81,19 +82,19 @@ const PLATFORMS: PlatformCard[] = [
   {
     id: 'android',
     name: 'Android',
-    subtitle: 'Import into v2rayNG, NekoBox or WireGuard Android',
+    subtitle: 'Instant QR Connect + v2rayNG / WireGuard + Native App',
     filename: 'silent-vpn-android.zip',
-    badgeLabel: 'APK Build Pending (Phase 6)',
-    badgeTone: 'planned',
+    badgeLabel: 'QR Connect Ready · APK Builder',
+    badgeTone: 'online',
     icon: Smartphone,
     ctaLabel: 'Download Android Guide',
     highlights: [
-      'Real share URIs (vless:// & ss://) generated in Devices & Keys',
-      'Native WireGuard .conf download with zero server key custody',
-      'Signed Android .apk native app scheduled for Phase 6',
+      '1-Tap Android Quick Connect generates QR codes & vless:// / ss:// URIs',
+      'Instant import into v2rayNG, NekoBox, or official WireGuard Android',
+      'Native Kotlin Android VpnService project & CI APK builder included',
     ],
-    secondaryTo: '/dashboard/devices',
-    secondaryLabel: 'Export Android Config / URI →',
+    secondaryTo: '/dashboard/devices?quick=android',
+    secondaryLabel: '1-Tap Android Connect & QR →',
   },
 ];
 
@@ -118,6 +119,7 @@ export const DownloadPage: React.FC = () => {
             <a
               href={`${BASE_PREFIX}downloads/silent-vpn-all.zip`}
               download="silent-vpn-all.zip"
+              onClick={() => trackClientDownload('all')}
               className="glow-neon inline-flex items-center gap-2 rounded-xl bg-[#00ff88] px-5 py-3 text-sm font-bold text-[#040706] transition hover:bg-emerald-300"
             >
               <Download className="h-4 w-4" />
@@ -182,6 +184,7 @@ export const DownloadPage: React.FC = () => {
                 <a
                   href={downloadHref}
                   download={p.filename}
+                  onClick={() => trackClientDownload(p.id)}
                   className="inline-flex items-center gap-2 rounded-xl bg-[#00ff88] px-4 py-2.5 text-xs font-bold text-[#040706] transition hover:bg-emerald-300"
                 >
                   <Download className="h-4 w-4" />

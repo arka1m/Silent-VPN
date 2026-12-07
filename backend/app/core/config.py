@@ -60,6 +60,7 @@ class Settings(BaseSettings):
 
     admin_bootstrap_email: str | None = Field(default=None, alias="ADMIN_BOOTSTRAP_EMAIL")
     admin_bootstrap_password: str | None = Field(default=None, alias="ADMIN_BOOTSTRAP_PASSWORD")
+    payment_webhook_secret: str = Field(default="", alias="PAYMENT_WEBHOOK_SECRET")
 
     def resolved_jwt_secret(self) -> str:
         if self.jwt_secret_key and "CHANGE_ME" not in self.jwt_secret_key:

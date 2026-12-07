@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.api.routes import admin, auth, devices, downloads, health, servers, support, users
+from app.api.routes import admin, auth, billing, devices, downloads, health, servers, support, users
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine, ensure_schema_columns
 from app.services.seed import seed_initial_data
@@ -45,6 +45,7 @@ def create_app() -> FastAPI:
     application.include_router(support.router, prefix=prefix)
     application.include_router(admin.router, prefix=prefix)
     application.include_router(downloads.router, prefix=prefix)
+    application.include_router(billing.router, prefix=prefix)
     return application
 
 

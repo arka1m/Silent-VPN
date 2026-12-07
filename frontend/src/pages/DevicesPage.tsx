@@ -1,21 +1,29 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
+  ExternalLink,
   KeyRound,
   Laptop,
   Plus,
+  QrCode,
   ShieldCheck,
+  Smartphone,
   Trash2,
+  Zap,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { DashboardLayout } from '../components/DashboardLayout';
 import { StatusBadge } from '../components/StatusBadge';
 import { useAuth } from '../context/AuthContext';
 import { PLANNED_SERVER_LOCATIONS } from '../data/vpnCatalog';
 import {
   fetchDeviceConfig,
+  fetchFastestServer,
   fetchMyDevices,
   fetchServers,
   registerNewDevice,
@@ -64,9 +72,40 @@ export const DevicesPage: React.FC = () => {
   const [serverId, setServerId] = useState('in-bom-01');
   const [localPrivateKeys, setLocalPrivateKeys] = useState<Record<number, string>>({});
   const [activeConfig, setActiveConfig] = useState<WireGuardConfigPayload | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [copiedUri, setCopiedUri] = useState(false);
+  const [searchParams] = useSearchParams();
+  const isAndroidQuickFocus = searchParams.get('quick') === 'android';
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!activeConfig) {
+      setQrDataUrl(null);
+      return;
+    }
+    const textForQr = activeConfig.share_uri || activeConfig.config_text;
+    if (!textForQr) {
+      setQrDataUrl(null);
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(textForQr, {
+      width: 220,
+      margin: 2,
+      color: { dark: '#040706', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConfig]);
 
   const loadData = async () => {
     if (!accessToken) return;
@@ -161,6 +200,50 @@ export const DevicesPage: React.FC = () => {
     return cfg.config_text.replace('<INSERT_LOCAL_DEVICE_PRIVATE_KEY>', priv);
   };
 
+  const handleAndroidQuickConnect = async (mode: 'vless-reality' | 'shadowsocks-2022' | 'wireguard' = 'vless-reality') => {
+    if (!accessToken) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const targetNode = await fetchFastestServer(accessToken);
+      const activeDevs = devices.filter((d) => !d.is_revoked);
+      if (!hasProAccess && activeDevs.length >= 1) {
+        await revokeMyDevice(accessToken, activeDevs[0].id);
+      }
+      const kp = generateWireGuardKeyPair();
+      const created = await registerNewDevice(accessToken, {
+        device_name: `Android-Quick (${targetNode.countryCode})`,
+        platform: 'android',
+        transport_mode: mode,
+        server_id: targetNode.id,
+        public_key: kp.publicKey,
+      });
+      setLocalPrivateKeys((prev) => ({ ...prev, [created.id]: kp.privateKey }));
+      const cfg = await fetchDeviceConfig(accessToken, created.id, mode);
+      setActiveConfig(cfg);
+      setNotice(
+        `Android ready on ${targetNode.country} (${targetNode.city}) using ${mode}. Scan the QR code or tap Open in v2rayNG / Download Config.`
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Android quick connect failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopyConfig = async (cfg: WireGuardConfigPayload) => {
+    const val = cfg.share_uri || renderDownloadConfigText(cfg);
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedUri(true);
+      window.setTimeout(() => setCopiedUri(false), 2000);
+    } catch {
+      setError('Clipboard permission unavailable; copy the config text below manually.');
+    }
+  };
+
   const downloadConfFile = (cfg: WireGuardConfigPayload) => {
     const text = renderDownloadConfigText(cfg);
     const ext =
@@ -208,6 +291,56 @@ export const DevicesPage: React.FC = () => {
       ) : (
         <div className="grid gap-6 lg:grid-cols-12">
           <div className="space-y-6 lg:col-span-7">
+            {/* 1-Tap Android Quick Connect & QR Provisioning */}
+            <div
+              className={`glow-card rounded-2xl border p-6 ${
+                isAndroidQuickFocus
+                  ? 'border-[#00ff88] bg-[#0a1c14]'
+                  : 'border-emerald-500/25 bg-[#08120e]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="flex items-center gap-2 text-base font-bold text-white">
+                  <Smartphone className="h-5 w-5 text-[#00ff88]" />
+                  Android 1-Tap Connect &amp; QR Setup
+                </h2>
+                <StatusBadge tone="online" label="Instant Mobile Provisioning" />
+              </div>
+              <p className="mt-2 text-xs leading-relaxed text-zinc-300">
+                Automatically picks your fastest allowed server, generates a local Curve25519 key,
+                and renders a scannable QR code + direct URI for <strong>v2rayNG</strong>,{' '}
+                <strong>NekoBox</strong>, or <strong>WireGuard Android</strong>.
+              </p>
+              <div className="mt-4 flex flex-wrap gap-2.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleAndroidQuickConnect('vless-reality')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#00ff88] px-4 py-2 text-xs font-bold text-[#040706] hover:bg-emerald-300 disabled:opacity-60"
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  1-Tap Android QR (VLESS + REALITY)
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleAndroidQuickConnect('shadowsocks-2022')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-[#040706] px-3.5 py-2 text-xs font-semibold text-emerald-200 hover:border-[#00ff88] disabled:opacity-60"
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                  Shadowsocks-2022 QR
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleAndroidQuickConnect('wireguard')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-[#040706] px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:border-[#00ff88] disabled:opacity-60"
+                >
+                  WireGuard Android (.conf)
+                </button>
+              </div>
+            </div>
+
             <form
               onSubmit={(e) => void handleRegister(e)}
               className="glow-card space-y-4 rounded-2xl border border-emerald-500/25 bg-[#08120e] p-6"
@@ -377,23 +510,54 @@ export const DevicesPage: React.FC = () => {
           <div className="space-y-6 lg:col-span-5">
             {activeConfig ? (
               <div className="glow-card rounded-2xl border border-[#00ff88]/35 bg-[#08120e] p-6">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-[#00ff88]">
                     {activeConfig.transport_mode} Config
                   </h2>
-                  <button
-                    type="button"
-                    onClick={() => downloadConfFile(activeConfig)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#00ff88] px-3 py-1.5 text-xs font-bold text-[#040706] hover:bg-emerald-300"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Download
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyConfig(activeConfig)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-[#040706] px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:border-[#00ff88]"
+                    >
+                      {copiedUri ? <Check className="h-3.5 w-3.5 text-[#00ff88]" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedUri ? 'Copied!' : activeConfig.share_uri ? 'Copy URI' : 'Copy'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadConfFile(activeConfig)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#00ff88] px-3 py-1.5 text-xs font-bold text-[#040706] hover:bg-emerald-300"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download
+                    </button>
+                  </div>
                 </div>
                 <p className="mt-2 text-xs text-amber-300">{activeConfig.notice}</p>
+                {qrDataUrl && (
+                  <div className="mt-4 flex flex-col items-center rounded-xl border border-emerald-500/25 bg-white p-3">
+                    <img
+                      src={qrDataUrl}
+                      alt="Scannable Android VPN Config QR Code"
+                      className="h-44 w-44"
+                    />
+                    <span className="mt-1 font-mono text-[10px] font-semibold text-zinc-700">
+                      Scan with v2rayNG / NekoBox / WireGuard Android
+                    </span>
+                  </div>
+                )}
                 {activeConfig.share_uri && (
-                  <div className="mt-3 rounded-xl border border-emerald-500/20 bg-[#040706] p-3 font-mono text-[11px] break-all text-emerald-300">
-                    {activeConfig.share_uri}
+                  <div className="mt-3 space-y-2">
+                    <div className="rounded-xl border border-emerald-500/20 bg-[#040706] p-3 font-mono text-[11px] break-all text-emerald-300">
+                      {activeConfig.share_uri}
+                    </div>
+                    <a
+                      href={`v2rayng://install-config?url=${encodeURIComponent(activeConfig.share_uri)}`}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#00ff88]/40 bg-[#00ff88]/10 px-3 py-1.5 font-mono text-[11px] font-semibold text-[#00ff88] hover:bg-[#00ff88]/20"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Open Directly in v2rayNG (Android)
+                    </a>
                   </div>
                 )}
                 <pre className="mt-4 max-h-96 overflow-auto rounded-xl border border-emerald-500/20 bg-[#040706] p-4 font-mono text-xs leading-relaxed text-emerald-200">
