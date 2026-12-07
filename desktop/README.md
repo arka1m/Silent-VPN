@@ -6,7 +6,7 @@
    - **macOS**: Double-click `Run-SilentVPN-macOS.command` (or run `chmod +x Run-SilentVPN-macOS.command && ./Run-SilentVPN-macOS.command`)
    - **Linux**: Run `chmod +x run_silent_vpn_linux.sh && ./run_silent_vpn_linux.sh`
 2. Wait until you see `Uvicorn running on http://127.0.0.1:41990`.
-3. Open the **SILENT VPN Website** in your browser and sign in.
+3. Open the **SILENT VPN Website** (`https://arka1m.github.io/Silent-VPN/` or your hosted dashboard) and sign in.
 4. Go to **Dashboard**:
    - If prompted once, click **Install Xray Engine (One-Click)** to download Xray-core into `~/.silentvpn/bin/`.
    - Click **Connect**: Free accounts automatically pick the fastest Free server and generate a local Curve25519 key in `~/.silentvpn/keys/`.

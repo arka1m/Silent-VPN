@@ -49,6 +49,26 @@ export const Footer: React.FC = () => {
               <li><Link to="/privacy" className="hover:text-white">Privacy Policy</Link></li>
               <li><Link to="/terms" className="hover:text-white">Terms & Conditions</Link></li>
               <li><Link to="/contact" className="hover:text-white">Contact & Security</Link></li>
+              <li>
+                <a
+                  href="https://arka1m.github.io/Silent-VPN/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="hover:text-white"
+                >
+                  Official Website
+                </a>
+              </li>
+              <li>
+                <a
+                  href="https://github.com/arka1m/Silent-VPN"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="hover:text-white"
+                >
+                  GitHub Source
+                </a>
+              </li>
             </ul>
           </div>
         </div>

@@ -599,3 +599,17 @@ def test_download_client_archives_for_all_platforms():
         assert res.headers["content-type"] == "application/zip"
         with zipfile.ZipFile(io.BytesIO(res.content), "r") as zf:
             assert marker_file in zf.namelist()
+
+
+def test_cors_and_private_network_access_for_github_pages():
+    preflight = client.options(
+        "/api/v1/health",
+        headers={
+            "Origin": "https://arka1m.github.io",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Private-Network": "true",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") == "https://arka1m.github.io"
+    assert preflight.headers.get("access-control-allow-private-network") == "true"

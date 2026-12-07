@@ -2,6 +2,11 @@
   "name": "silent-vpn-frontend",
   "private": true,
   "version": "0.1.0",
+  "homepage": "https://arka1m.github.io/Silent-VPN/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/arka1m/Silent-VPN.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",

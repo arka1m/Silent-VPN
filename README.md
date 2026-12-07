@@ -2,8 +2,12 @@
 
 > **Stay Private. Stay Silent.**
 
-**Official Website & Downloads:** https://arka1m.github.io/Silent-VPN/
-Direct OS packages: [Windows](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-windows.zip) · [macOS](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-mac.zip) · [Linux](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-linux.zip) · [Android Guide](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-android.zip)
+[![Website](https://img.shields.io/badge/Website-arka1m.github.io%2FSilent--VPN-00ff88?style=for-the-badge)](https://arka1m.github.io/Silent-VPN/)
+[![Downloads](https://img.shields.io/badge/Download-Win%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-10b981?style=for-the-badge)](https://arka1m.github.io/Silent-VPN/download)
+
+- **Official Website:** https://arka1m.github.io/Silent-VPN/
+- **Download Center:** https://arka1m.github.io/Silent-VPN/download
+- **Direct Client Downloads:** [Windows](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-windows.zip) · [macOS](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-mac.zip) · [Linux](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-linux.zip) · [Android Guide](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-android.zip) · [All Platforms](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-all.zip)
 
 A production-oriented, multi-transport VPN platform powered by **WireGuard**, **VLESS + REALITY (TCP 443)**, and **Shadowsocks-2022**, featuring a decoupled **FastAPI** Control Plane, **PostgreSQL / SQLite + Redis** backend, **React + TypeScript + Tailwind CSS** User & Admin dashboards, a local in-app desktop daemon, and **Ubuntu 24.04** VM/VPS exit-node automation.
 

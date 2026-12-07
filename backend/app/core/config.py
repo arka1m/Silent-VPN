@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     node_agent_shared_secret: str = Field(default="", alias="NODE_AGENT_SHARED_SECRET")
 
     cors_origins: str = Field(
-        default="http://127.0.0.1:5173,http://localhost:5173",
+        default="http://127.0.0.1:5173,http://localhost:5173,https://arka1m.github.io",
         alias="CORS_ORIGINS",
     )
 

@@ -33,6 +33,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Node-Secret"],
+        allow_private_network=True,
     )
 
     prefix = settings.api_v1_prefix

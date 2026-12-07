@@ -196,3 +196,18 @@ def test_local_vpn_daemon_install_xray_extracts_zip(tmp_path, monkeypatch):
     final_status = local_client.get("/local/status").json()
     assert final_status["installer"]["state"] == "ready"
     assert final_status["installed_binaries"]["xray"] == str(bin_dir / exe_name)
+
+
+def test_local_vpn_daemon_allows_github_pages_cors_and_private_network():
+    local_client = TestClient(silent_vpn_daemon.app)
+    preflight = local_client.options(
+        "/local/status",
+        headers={
+            "Origin": "https://arka1m.github.io",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Private-Network": "true",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") in ("*", "https://arka1m.github.io")
+    assert preflight.headers.get("access-control-allow-private-network") == "true"
