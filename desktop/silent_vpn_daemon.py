@@ -263,7 +263,7 @@ def connect_local_tunnel(payload: ConnectRequest) -> dict:
     bins = detect_binaries()
 
     try:
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=10.0, trust_env=False) as client:
             resp = client.get(
                 f"{payload.api_base_url.rstrip('/')}/devices/{payload.device_id}/config",
                 params={"transport": payload.transport_mode},
@@ -484,7 +484,7 @@ def check_real_public_ip() -> dict:
         if engine_state.active_transport in ("vless-reality", "wireguard-over-tls443"):
             proxy_url = "http://127.0.0.1:10809"
     try:
-        with httpx.Client(proxy=proxy_url, timeout=6.0) as client:
+        with httpx.Client(proxy=proxy_url, timeout=6.0, trust_env=False) as client:
             res = client.get("https://api.ipify.org")
             res.raise_for_status()
             return {

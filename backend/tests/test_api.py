@@ -54,11 +54,11 @@ def test_health_and_non_simulated_servers():
     assert res.status_code == 200
     body = res.json()
     assert body["status"] == "ok"
-    assert body["servers_total"] == 5
+    assert body["servers_total"] == 6
     assert body["servers_online"] == 0
 
     servers = client.get("/api/v1/servers").json()
-    assert len(servers) == 5
+    assert len(servers) == 6
     assert all(s["status"] == "planned" and s["endpoint_host"] is None for s in servers)
 
     fastest = client.get("/api/v1/servers/fastest")

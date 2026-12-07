@@ -6,6 +6,22 @@ from app.models.entities import User, VpnServer
 
 PLANNED_LAUNCH_SERVERS = [
     {
+        "id": "local-dev-01",
+        "country": "Local Host",
+        "city": "Self-Test Node (127.0.0.1)",
+        "country_code": "LO",
+        "region_label": "Local Loopback",
+        "tier": "free",
+        "status": "planned",
+        "reality_port": 19443,
+        "shadowsocks_port": 19444,
+        "subnet_cidr": "10.66.0.0/24",
+        "dns_server": "10.66.0.1",
+        "map_x": 190,
+        "map_y": 330,
+        "notes": "Real local Xray VLESS-REALITY + SS2022 self-test exit node (requires desktop/local_exit_node.py).",
+    },
+    {
         "id": "in-bom-01",
         "country": "India",
         "city": "Mumbai / Bengaluru",

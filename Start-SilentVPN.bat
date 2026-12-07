@@ -10,6 +10,9 @@ start "SILENT VPN API" cmd /k "cd /d "%ROOT%backend" && .venv\Scripts\uvicorn.ex
 echo Starting SILENT VPN Local Engine (:41990)...
 start "SILENT VPN Engine" cmd /k "cd /d "%ROOT%desktop" && ..\backend\.venv\Scripts\python.exe silent_vpn_daemon.py"
 
+echo Starting SILENT VPN Local Xray Exit Node (local-dev-01)...
+start "SILENT VPN Local Node" cmd /k "cd /d "%ROOT%desktop" && ..\backend\.venv\Scripts\python.exe local_exit_node.py"
+
 echo Starting SILENT VPN Web UI (:5173)...
 start "SILENT VPN Web" cmd /k "cd /d "%ROOT%frontend" && set PATH=%LOCALAPPDATA%\Programs\nodejs;%PATH% && npm.cmd run dev"
 

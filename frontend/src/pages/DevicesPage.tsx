@@ -72,7 +72,11 @@ export const DevicesPage: React.FC = () => {
     try {
       const [devs, srvs] = await Promise.all([fetchMyDevices(accessToken), fetchServers()]);
       setDevices(devs);
-      if (srvs.length > 0) setServers(srvs);
+      if (srvs.length > 0) {
+        setServers(srvs);
+        const onlineNode = srvs.find((s) => s.status === 'online');
+        if (onlineNode) setServerId(onlineNode.id);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load devices.');
     }

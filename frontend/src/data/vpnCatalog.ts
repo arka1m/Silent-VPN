@@ -7,6 +7,22 @@ import type { FeatureSpec, ServerLocation, SubscriptionPlan } from '../types/vpn
  */
 export const PLANNED_SERVER_LOCATIONS: ServerLocation[] = [
   {
+    id: 'local-dev-01',
+    country: 'Local Host',
+    city: 'Self-Test Node (127.0.0.1)',
+    countryCode: 'LO',
+    regionLabel: 'Local Loopback',
+    tier: 'free',
+    status: 'planned',
+    protocol: 'WireGuard',
+    latencyMs: null,
+    loadPercent: null,
+    endpointHost: null,
+    mapX: 190,
+    mapY: 330,
+    notes: 'Real local Xray VLESS-REALITY + SS2022 self-test exit node (start local_exit_node.py).',
+  },
+  {
     id: 'in-bom-01',
     country: 'India',
     city: 'Mumbai / Bengaluru',
