@@ -1,12 +1,15 @@
-"""Generates clean static ZIP bundles in frontend/public/downloads/ for GitHub Pages and direct hosting."""
+"""Generates clean static ZIP bundles in frontend/public/downloads/ using pure Python stdlib."""
 
-import sys
+import importlib.util
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT_DIR / "backend"))
+PACKAGER_PATH = ROOT_DIR / "backend" / "app" / "services" / "client_packager.py"
 
-from app.api.routes.downloads import build_client_zip_bytes  # noqa: E402
+_spec = importlib.util.spec_from_file_location("client_packager", PACKAGER_PATH)
+assert _spec is not None and _spec.loader is not None
+_packager = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_packager)
 
 TARGETS = [
     ("windows", "silent-vpn-windows.zip"),
@@ -23,7 +26,7 @@ def main() -> None:
     desktop_dir = ROOT_DIR / "desktop"
 
     for platform, out_name in TARGETS:
-        payload, _ = build_client_zip_bytes(platform, desktop_dir=desktop_dir)  # type: ignore[arg-type]
+        payload, _ = _packager.build_client_zip_bytes(platform, desktop_dir=desktop_dir)
         target = out_dir / out_name
         target.write_bytes(payload)
         print(f"Built {target.relative_to(ROOT_DIR)} ({len(payload)} bytes)")
