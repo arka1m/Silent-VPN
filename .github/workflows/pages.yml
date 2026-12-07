@@ -45,6 +45,10 @@ jobs:
           npm ci
           npm run build
           cp dist/index.html dist/404.html
+          for route in download features locations pricing about contact login register forgot-password dashboard dashboard/security dashboard/devices dashboard/subscription admin privacy terms; do
+            mkdir -p "dist/$route"
+            cp dist/index.html "dist/$route/index.html"
+          done
           touch dist/.nojekyll
 
       - name: Configure GitHub Pages
