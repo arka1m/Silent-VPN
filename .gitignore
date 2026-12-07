@@ -1,0 +1,44 @@
+# SILENT VPN — Git Ignore
+
+# Environment, Databases & Secrets (NEVER commit real secrets, DBs, or private keys)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+*.db
+*.sqlite
+*.sqlite3
+*.key
+*.pem
+*.crt
+wg*.conf
+*privatekey*
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+npm-debug.log*
+
+# Python / Backend
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+**/.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Logs, Temp & OS artifacts
+*.log
+*.part
+.DS_Store
+Thumbs.db
+desktop/build/
+android/build/
+android/.gradle/

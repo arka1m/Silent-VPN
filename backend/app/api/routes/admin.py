@@ -1,0 +1,231 @@
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+from app.api.deps import record_audit_log, require_admin
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.models.entities import AuditLog, Device, SupportTicket, User, VpnServer
+from app.schemas.api import (
+    AdminOverviewResponse,
+    AdminServerProvisionRequest,
+    AuditLogPublic,
+    DevicePublic,
+    ServerPublic,
+    SupportTicketPublic,
+    UserPublic,
+)
+
+router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+@router.get("/overview", response_model=AdminOverviewResponse)
+def admin_overview(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminOverviewResponse:
+    total_users = db.scalar(select(func.count()).select_from(User)) or 0
+    active_devices = (
+        db.scalar(select(func.count()).select_from(Device).where(Device.is_revoked.is_(False))) or 0
+    )
+    total_servers = db.scalar(select(func.count()).select_from(VpnServer)) or 0
+    online_servers = (
+        db.scalar(select(func.count()).select_from(VpnServer).where(VpnServer.status == "online")) or 0
+    )
+    avg_cpu = db.scalar(select(func.avg(VpnServer.cpu_percent)).where(VpnServer.status == "online"))
+    avg_ram = db.scalar(select(func.avg(VpnServer.ram_percent)).where(VpnServer.status == "online"))
+    total_rx = db.scalar(select(func.coalesce(func.sum(VpnServer.rx_bytes), 0))) or 0
+    total_tx = db.scalar(select(func.coalesce(func.sum(VpnServer.tx_bytes), 0))) or 0
+    open_tickets = (
+        db.scalar(select(func.count()).select_from(SupportTicket).where(SupportTicket.status == "open"))
+        or 0
+    )
+
+    return AdminOverviewResponse(
+        total_users=int(total_users),
+        active_devices=int(active_devices),
+        online_servers=int(online_servers),
+        total_servers=int(total_servers),
+        avg_cpu_percent=round(float(avg_cpu), 2) if avg_cpu is not None else None,
+        avg_ram_percent=round(float(avg_ram), 2) if avg_ram is not None else None,
+        total_rx_bytes=int(total_rx),
+        total_tx_bytes=int(total_tx),
+        open_tickets=int(open_tickets),
+    )
+
+
+@router.get("/users", response_model=list[UserPublic])
+def admin_list_users(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> list[UserPublic]:
+    rows = db.scalars(select(User).order_by(User.created_at.desc())).all()
+    return [UserPublic.model_validate(r) for r in rows]
+
+
+@router.post("/users/{user_id}/plan", response_model=UserPublic)
+def admin_set_user_plan(
+    user_id: int,
+    plan_tier: str,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> UserPublic:
+    if plan_tier not in ("free", "premium"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid plan_tier.")
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+    user.plan_tier = plan_tier
+    record_audit_log(
+        db,
+        actor=admin,
+        action="ADMIN_UPDATE_USER_PLAN",
+        target_type="user",
+        target_id=str(user.id),
+        detail=f"plan_tier={plan_tier}",
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    db.refresh(user)
+    return UserPublic.model_validate(user)
+
+
+@router.get("/devices", response_model=list[DevicePublic])
+def admin_list_devices(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> list[DevicePublic]:
+    rows = db.scalars(select(Device).order_by(Device.created_at.desc())).all()
+    return [DevicePublic.model_validate(r) for r in rows]
+
+
+@router.post("/devices/{device_id}/revoke", response_model=DevicePublic)
+def admin_revoke_device(
+    device_id: int,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> DevicePublic:
+    device = db.get(Device, device_id)
+    if device is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found.")
+    device.is_revoked = True
+    record_audit_log(
+        db,
+        actor=admin,
+        action="ADMIN_REVOKE_DEVICE",
+        target_type="device",
+        target_id=str(device.id),
+        detail=f"user_id={device.user_id} server={device.server_id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    db.refresh(device)
+    return DevicePublic.model_validate(device)
+
+
+@router.post("/servers", response_model=ServerPublic, status_code=status.HTTP_201_CREATED)
+def admin_register_server(
+    payload: AdminServerProvisionRequest,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> ServerPublic:
+    existing = db.get(VpnServer, payload.id)
+    if existing is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Server ID already exists.")
+
+    server = VpnServer(
+        id=payload.id,
+        country=payload.country,
+        city=payload.city,
+        country_code=payload.country_code.upper(),
+        region_label=payload.region_label,
+        tier=payload.tier,
+        status="planned",
+        subnet_cidr=payload.subnet_cidr,
+        dns_server=payload.dns_server,
+        map_x=payload.map_x,
+        map_y=payload.map_y,
+        notes=payload.notes,
+    )
+    db.add(server)
+    record_audit_log(
+        db,
+        actor=admin,
+        action="ADMIN_ADD_SERVER_BLUEPRINT",
+        target_type="vpn_server",
+        target_id=payload.id,
+        detail=f"{payload.country} ({payload.city})",
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    db.refresh(server)
+    return ServerPublic.model_validate(server)
+
+
+@router.get("/audit-logs", response_model=list[AuditLogPublic])
+def admin_list_audit_logs(
+    limit: int = 50,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> list[AuditLogPublic]:
+    bounded = max(1, min(limit, 200))
+    rows = db.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(bounded)).all()
+    return [AuditLogPublic.model_validate(r) for r in rows]
+
+
+@router.get("/tickets", response_model=list[SupportTicketPublic])
+def admin_list_tickets(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> list[SupportTicketPublic]:
+    rows = db.scalars(select(SupportTicket).order_by(SupportTicket.created_at.desc())).all()
+    return [SupportTicketPublic.model_validate(r) for r in rows]
+
+
+@router.post("/tickets/{ticket_id}/status", response_model=SupportTicketPublic)
+def admin_update_ticket_status(
+    ticket_id: int,
+    ticket_status: str,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> SupportTicketPublic:
+    if ticket_status not in ("open", "in_progress", "resolved"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid ticket status.")
+    ticket = db.get(SupportTicket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Support ticket not found.")
+    ticket.status = ticket_status
+    record_audit_log(
+        db,
+        actor=admin,
+        action="ADMIN_UPDATE_TICKET",
+        target_type="support_ticket",
+        target_id=str(ticket.id),
+        detail=f"status={ticket_status}",
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    db.refresh(ticket)
+    return SupportTicketPublic.model_validate(ticket)
+
+
+@router.get("/vm-command")
+def admin_get_vm_setup_command(
+    server_id: str = "sg-sin-01",
+    control_plane_host: str = "192.168.56.1",
+    _admin: User = Depends(require_admin),
+) -> dict:
+    """Returns the Ubuntu VM provisioning command using the active node secret (Admin RBAC only)."""
+    settings = get_settings()
+    secret = settings.resolved_node_secret()
+    cmd = (
+        f'sudo CONTROL_PLANE_URL="http://{control_plane_host}:8000/api/v1" '
+        f'NODE_AGENT_SHARED_SECRET="{secret}" '
+        f'SILENT_SERVER_ID="{server_id}" '
+        f'bash vpn-server/install_vm_node.sh'
+    )
+    return {"server_id": server_id, "command": cmd}

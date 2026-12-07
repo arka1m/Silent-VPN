@@ -1,0 +1,382 @@
+import base64
+import os
+import secrets
+from pathlib import Path
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric import x25519
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from fastapi.testclient import TestClient
+
+# Point tests to an isolated temporary SQLite database before importing app
+TEST_DB = Path("test_silent_vpn.db")
+if TEST_DB.exists():
+    TEST_DB.unlink()
+
+os.environ["APP_ENV"] = "development"
+os.environ["DATABASE_URL"] = f"sqlite:///./{TEST_DB}"
+os.environ["NODE_AGENT_SHARED_SECRET"] = "test-node-agent-secret-value-0011223344"
+
+from app.core.database import Base, SessionLocal, engine  # noqa: E402
+from app.core.rate_limit import rate_limiter  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models.entities import User  # noqa: E402
+from app.services.seed import seed_initial_data  # noqa: E402
+
+
+def gen_wg_public_key() -> str:
+    priv = x25519.X25519PrivateKey.generate()
+    pub_bytes = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    return base64.b64encode(pub_bytes).decode("ascii")
+
+
+@pytest.fixture(autouse=True)
+def reset_db():
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+    rate_limiter.reset()
+    db = SessionLocal()
+    try:
+        seed_initial_data(db)
+    finally:
+        db.close()
+    yield
+    engine.dispose()
+    if TEST_DB.exists():
+        TEST_DB.unlink()
+
+
+client = TestClient(app)
+
+
+def test_health_and_non_simulated_servers():
+    res = client.get("/api/v1/health")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "ok"
+    assert body["servers_total"] == 5
+    assert body["servers_online"] == 0
+
+    servers = client.get("/api/v1/servers").json()
+    assert len(servers) == 5
+    assert all(s["status"] == "planned" and s["endpoint_host"] is None for s in servers)
+
+    fastest = client.get("/api/v1/servers/fastest")
+    assert fastest.status_code == 503
+
+
+def test_auth_lifecycle_register_login_refresh_and_reset():
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Cyber Learner",
+            "email": "learner@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    )
+    assert reg.status_code == 201
+    tokens = reg.json()
+    assert tokens["user"]["role"] == "user"
+    assert tokens["user"]["plan_tier"] == "free"
+
+    # Refresh token rotation
+    ref = client.post("/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+    assert ref.status_code == 200
+    rotated = ref.json()
+    assert rotated["refresh_token"] != tokens["refresh_token"]
+
+    # Reusing old refresh token fails
+    reuse = client.post("/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+    assert reuse.status_code == 401
+
+    # Forgot & reset password revokes active refresh tokens
+    forgot = client.post("/api/v1/auth/forgot-password", json={"email": "learner@example.com"})
+    assert forgot.status_code == 200
+    reset_tok = forgot.json()["dev_reset_token"]
+
+    reset = client.post(
+        "/api/v1/auth/reset-password",
+        json={"token": reset_tok, "new_password": "NewHardened!Password2026"},
+    )
+    assert reset.status_code == 200
+
+    old_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "learner@example.com", "password": "SuperStrong!Password2026"},
+    )
+    assert old_login.status_code == 401
+
+    new_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "learner@example.com", "password": "NewHardened!Password2026"},
+    )
+    assert new_login.status_code == 200
+
+
+def test_device_key_validation_ipam_and_node_heartbeat():
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "VPN Tester",
+            "email": "vpn@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    # Reject invalid WireGuard public key
+    bad_dev = client.post(
+        "/api/v1/devices",
+        headers=headers,
+        json={
+            "device_name": "Bad Key Box",
+            "platform": "linux",
+            "server_id": "in-bom-01",
+            "public_key": "not-a-valid-key",
+        },
+    )
+    assert bad_dev.status_code == 422
+
+    # Free user cannot pick premium server
+    prem_deny = client.post(
+        "/api/v1/devices",
+        headers=headers,
+        json={
+            "device_name": "Work Laptop",
+            "platform": "linux",
+            "server_id": "de-fra-01",
+            "public_key": gen_wg_public_key(),
+        },
+    )
+    assert prem_deny.status_code == 403
+
+    # Valid device registration on free node with default vless-reality transport
+    dev_res = client.post(
+        "/api/v1/devices",
+        headers=headers,
+        json={
+            "device_name": "Ubuntu Workstation",
+            "platform": "linux",
+            "transport_mode": "vless-reality",
+            "server_id": "in-bom-01",
+            "public_key": gen_wg_public_key(),
+        },
+    )
+    assert dev_res.status_code == 201
+    device = dev_res.json()
+    assert device["assigned_ip"] == "10.66.1.2/32"
+    assert device["transport_mode"] == "vless-reality"
+
+    # Config before node deployment reports deployment_ready=False across transports
+    cfg_before = client.get(f"/api/v1/devices/{device['id']}/config", headers=headers).json()
+    assert cfg_before["deployment_ready"] is False
+    assert cfg_before["transport_mode"] == "vless-reality"
+    assert "xtls-rprx-vision" in cfg_before["config_text"]
+
+    # Free plan allows only 1 active device
+    second_dev = client.post(
+        "/api/v1/devices",
+        headers=headers,
+        json={
+            "device_name": "Second Phone",
+            "platform": "android",
+            "server_id": "in-bom-01",
+            "public_key": gen_wg_public_key(),
+        },
+    )
+    assert second_dev.status_code == 403
+
+    # Unauthorized heartbeat fails
+    bad_hb = client.post(
+        "/api/v1/servers/heartbeat",
+        headers={"X-Node-Secret": "wrong-secret"},
+        json={
+            "server_id": "in-bom-01",
+            "endpoint_host": "203.0.113.10",
+            "listen_port": 51820,
+            "server_public_key": gen_wg_public_key(),
+            "cpu_percent": 12.5,
+            "ram_percent": 28.0,
+            "load_percent": 5.0,
+            "active_peers": 1,
+            "rx_bytes": 1024,
+            "tx_bytes": 2048,
+        },
+    )
+    assert bad_hb.status_code == 401
+
+    # Authorized Node Agent heartbeat brings server + REALITY TCP 443 + SS2022 online
+    srv_pub = gen_wg_public_key()
+    reality_pub = gen_wg_public_key()
+    ss_srv_psk = gen_wg_public_key()
+    good_hb = client.post(
+        "/api/v1/servers/heartbeat",
+        headers={"X-Node-Secret": os.environ["NODE_AGENT_SHARED_SECRET"]},
+        json={
+            "server_id": "in-bom-01",
+            "endpoint_host": "203.0.113.10",
+            "listen_port": 51820,
+            "server_public_key": srv_pub,
+            "reality_port": 443,
+            "reality_public_key": reality_pub,
+            "reality_short_id": "a1b2c3d4e5f60718",
+            "reality_sni": "www.cloudflare.com",
+            "shadowsocks_port": 8443,
+            "shadowsocks_method": "2022-blake3-aes-256-gcm",
+            "shadowsocks_server_psk": ss_srv_psk,
+            "cpu_percent": 12.5,
+            "ram_percent": 28.0,
+            "load_percent": 5.0,
+            "active_peers": 1,
+            "rx_bytes": 1024,
+            "tx_bytes": 2048,
+            "peers": [
+                {
+                    "public_key": device["public_key"],
+                    "rx_bytes": 1024,
+                    "tx_bytes": 2048,
+                    "latest_handshake_epoch": 1735689600,
+                }
+            ],
+        },
+    )
+    assert good_hb.status_code == 200
+    assert good_hb.json()["status"] == "online"
+
+    # Node Agent peer sync endpoint returns WG + VLESS UUID + SS2022 user PSK
+    peers_sync = client.get(
+        "/api/v1/servers/in-bom-01/peers",
+        headers={"X-Node-Secret": os.environ["NODE_AGENT_SHARED_SECRET"]},
+    )
+    assert peers_sync.status_code == 200
+    synced = peers_sync.json()
+    assert len(synced) == 1
+    assert synced[0]["public_key"] == device["public_key"]
+    assert synced[0]["assigned_ip"] == "10.66.1.2/32"
+    assert len(synced[0]["vless_uuid"]) == 36
+    assert len(synced[0]["ss_user_psk"]) == 44
+
+    # Device traffic stats updated from heartbeat
+    devs_after = client.get("/api/v1/devices", headers=headers).json()
+    assert devs_after[0]["rx_bytes"] == 1024
+    assert devs_after[0]["tx_bytes"] == 2048
+    assert devs_after[0]["last_handshake_at"] is not None
+
+    # Verify all 4 transport configs after node deployment
+    cfg_reality = client.get(f"/api/v1/devices/{device['id']}/config?transport=vless-reality", headers=headers).json()
+    assert cfg_reality["deployment_ready"] is True
+    assert cfg_reality["endpoint"] == "203.0.113.10:443"
+    assert reality_pub in cfg_reality["config_text"]
+    assert "tls-fragment" in cfg_reality["config_text"]
+    assert "block-quic-leak" in cfg_reality["config_text"]
+    assert cfg_reality["share_uri"].startswith("vless://")
+
+    cfg_ss = client.get(f"/api/v1/devices/{device['id']}/config?transport=shadowsocks-2022", headers=headers).json()
+    assert cfg_ss["deployment_ready"] is True
+    assert "2022-blake3-aes-256-gcm" in cfg_ss["config_text"]
+
+    cfg_wg = client.get(f"/api/v1/devices/{device['id']}/config?transport=wireguard", headers=headers).json()
+    assert cfg_wg["deployment_ready"] is True
+    assert cfg_wg["endpoint"] == "203.0.113.10:51820"
+    assert srv_pub in cfg_wg["config_text"]
+
+    cfg_dual = client.get(f"/api/v1/devices/{device['id']}/config?transport=wireguard-over-tls443", headers=headers).json()
+    assert cfg_dual["deployment_ready"] is True
+    assert "127.0.0.1:51820" in cfg_dual["config_text"]
+    assert "wg-tcp443-relay" in cfg_dual["config_text"]
+
+
+def test_rbac_admin_and_audit_logs():
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Regular User",
+            "email": "user@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    )
+    user_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    assert client.get("/api/v1/admin/overview", headers=user_headers).status_code == 403
+
+    # Promote to admin directly in DB (as CLI create_admin does)
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.email == "user@example.com").first()
+        u.role = "admin"
+        db.commit()
+    finally:
+        db.close()
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "user@example.com", "password": "SuperStrong!Password2026"},
+    )
+    admin_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    overview = client.get("/api/v1/admin/overview", headers=admin_headers)
+    assert overview.status_code == 200
+    assert overview.json()["total_users"] == 1
+
+    logs = client.get("/api/v1/admin/audit-logs", headers=admin_headers)
+    assert logs.status_code == 200
+    assert len(logs.json()) >= 2
+
+
+def test_support_ticket_creation():
+    res = client.post(
+        "/api/v1/support/tickets",
+        json={
+            "email": "help@example.com",
+            "topic": "Technical Support",
+            "message": "Testing real FastAPI support ticket persistence.",
+        },
+    )
+    assert res.status_code == 201
+    assert res.json()["status"] == "open"
+
+
+def test_admin_ticket_resolution():
+    ticket = client.post(
+        "/api/v1/support/tickets",
+        json={
+            "email": "triage@example.com",
+            "topic": "Security Vulnerability Report",
+            "message": "Confirming admin ticket triage workflow works.",
+        },
+    ).json()
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Sec Admin",
+            "email": "secadmin@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    )
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.email == "secadmin@example.com").first()
+        u.role = "admin"
+        db.commit()
+    finally:
+        db.close()
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "secadmin@example.com", "password": "SuperStrong!Password2026"},
+    )
+    admin_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    tickets = client.get("/api/v1/admin/tickets", headers=admin_headers)
+    assert tickets.status_code == 200
+    assert len(tickets.json()) == 1
+
+    resolved = client.post(
+        f"/api/v1/admin/tickets/{ticket['id']}/status?ticket_status=resolved",
+        headers=admin_headers,
+    )
+    assert resolved.status_code == 200
+    assert resolved.json()["status"] == "resolved"
+
+    vm_cmd = client.get("/api/v1/admin/vm-command?server_id=sg-sin-01", headers=admin_headers)
+    assert vm_cmd.status_code == 200
+    assert "SILENT_SERVER_ID=\"sg-sin-01\"" in vm_cmd.json()["command"]

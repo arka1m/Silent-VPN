@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-obsidian: #040706;
+  --color-pine-dark: #08120e;
+  --color-pine-card: #0c1914;
+  --color-neon: #00ff88;
+  --color-neon-dim: #10b981;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: #040706;
+    color: #f4f4f5;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-image:
+      radial-gradient(circle at 18% 0%, rgba(0, 255, 136, 0.08), transparent 42%),
+      radial-gradient(circle at 82% 20%, rgba(16, 185, 129, 0.06), transparent 40%);
+    min-height: 100vh;
+  }
+}
+
+.cyber-grid {
+  background-size: 42px 42px;
+  background-image:
+    linear-gradient(to right, rgba(0, 255, 136, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 255, 136, 0.045) 1px, transparent 1px);
+}
+
+.glow-card {
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.16), 0 18px 40px -18px rgba(0, 0, 0, 0.75);
+}
+
+.glow-neon {
+  box-shadow: 0 0 26px rgba(0, 255, 136, 0.22);
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.65;
+  }
+  70% {
+    transform: scale(1.12);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.12);
+    opacity: 0;
+  }
+}
+
+.animate-pulse-ring {
+  animation: pulse-ring 2.6s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+}
