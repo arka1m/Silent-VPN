@@ -23,6 +23,7 @@ export const Footer: React.FC = () => {
               <li><Link to="/features" className="hover:text-white">Security Features</Link></li>
               <li><Link to="/locations" className="hover:text-white">Planned Locations</Link></li>
               <li><Link to="/pricing" className="hover:text-white">Pricing Plans</Link></li>
+              <li><Link to="/download" className="hover:text-white">Download App</Link></li>
               <li><Link to="/dashboard" className="hover:text-white">User Dashboard</Link></li>
             </ul>
           </div>
@@ -55,7 +56,7 @@ export const Footer: React.FC = () => {
         <div className="mt-10 flex flex-col items-start justify-between gap-4 border-t border-emerald-500/15 pt-6 text-xs text-zinc-500 sm:flex-row sm:items-center">
           <p>© {new Date().getFullYear()} SILENT VPN. Stay Private. Stay Silent.</p>
           <p className="font-mono text-zinc-400">
-            Build Phase 1: Frontend Web Platform · Tunneling & Auth activate in Phases 2–5
+            SILENT VPN · Multi-Transport Control Plane &amp; Cross-Platform Client
           </p>
         </div>
       </div>

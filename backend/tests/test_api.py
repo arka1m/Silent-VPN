@@ -17,6 +17,7 @@ os.environ["APP_ENV"] = "development"
 os.environ["DATABASE_URL"] = f"sqlite:///./{TEST_DB}"
 os.environ["NODE_AGENT_SHARED_SECRET"] = "test-node-agent-secret-value-0011223344"
 
+from app.core.config import get_settings  # noqa: E402
 from app.core.database import Base, SessionLocal, engine  # noqa: E402
 from app.core.rate_limit import rate_limiter  # noqa: E402
 from app.main import app  # noqa: E402
@@ -413,3 +414,174 @@ def test_admin_ticket_resolution():
     vm_cmd = client.get("/api/v1/admin/vm-command?server_id=sg-sin-01", headers=admin_headers)
     assert vm_cmd.status_code == 200
     assert "SILENT_SERVER_ID=\"sg-sin-01\"" in vm_cmd.json()["command"]
+
+
+def test_fastest_server_respects_user_tier_and_role():
+    node_headers = {"X-Node-Secret": get_settings().resolved_node_secret()}
+
+    # Free node (40% load) + Premium node (5% load) both online
+    assert (
+        client.post(
+            "/api/v1/servers/heartbeat",
+            headers=node_headers,
+            json={
+                "server_id": "sg-sin-01",
+                "endpoint_host": "10.0.0.10",
+                "listen_port": 51820,
+                "server_public_key": gen_wg_public_key(),
+                "cpu_percent": 15.0,
+                "ram_percent": 20.0,
+                "load_percent": 40.0,
+                "active_peers": 1,
+                "rx_bytes": 0,
+                "tx_bytes": 0,
+            },
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/v1/servers/heartbeat",
+            headers=node_headers,
+            json={
+                "server_id": "de-fra-01",
+                "endpoint_host": "10.0.0.20",
+                "listen_port": 51820,
+                "server_public_key": gen_wg_public_key(),
+                "cpu_percent": 5.0,
+                "ram_percent": 10.0,
+                "load_percent": 5.0,
+                "active_peers": 0,
+                "rx_bytes": 0,
+                "tx_bytes": 0,
+            },
+        ).status_code
+        == 200
+    )
+
+    # Anonymous & Free users must strictly get the Free node
+    anon_fastest = client.get("/api/v1/servers/fastest")
+    assert anon_fastest.status_code == 200
+    assert anon_fastest.json()["id"] == "sg-sin-01"
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Free Rider",
+            "email": "freeuser@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    )
+    free_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    free_fastest = client.get("/api/v1/servers/fastest", headers=free_headers)
+    assert free_fastest.status_code == 200
+    assert free_fastest.json()["id"] == "sg-sin-01"
+
+    # Promoting user to admin unlocks lowest-load Premium node automatically
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.email == "freeuser@example.com").first()
+        u.role = "admin"
+        db.commit()
+    finally:
+        db.close()
+
+    admin_fastest = client.get("/api/v1/servers/fastest", headers=free_headers)
+    assert admin_fastest.status_code == 200
+    assert admin_fastest.json()["id"] == "de-fra-01"
+
+
+def test_admin_can_promote_and_demote_selected_users():
+    owner = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Site Owner",
+            "email": "owner@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    ).json()
+    alice = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Alice Ops",
+            "email": "alice@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    ).json()
+    bob = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Bob Free",
+            "email": "bob@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    ).json()
+
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.email == "owner@example.com").first()
+        u.role = "admin"
+        db.commit()
+    finally:
+        db.close()
+
+    owner_headers = {"Authorization": f"Bearer {owner['access_token']}"}
+    alice_headers = {"Authorization": f"Bearer {alice['access_token']}"}
+    owner_id = owner["user"]["id"]
+    alice_id = alice["user"]["id"]
+    bob_id = bob["user"]["id"]
+
+    # Non-admin cannot promote anyone
+    assert (
+        client.post(f"/api/v1/admin/users/{bob_id}/role?role=admin", headers=alice_headers).status_code
+        == 403
+    )
+
+    # Admin cannot self-demote
+    assert (
+        client.post(f"/api/v1/admin/users/{owner_id}/role?role=user", headers=owner_headers).status_code
+        == 400
+    )
+
+    # Owner promotes Alice to admin -> inherits Pro & Admin Console access
+    promo = client.post(f"/api/v1/admin/users/{alice_id}/role?role=admin", headers=owner_headers)
+    assert promo.status_code == 200
+    assert promo.json()["role"] == "admin"
+    assert promo.json()["plan_tier"] == "premium"
+
+    alice_ov = client.get("/api/v1/admin/overview", headers=alice_headers)
+    assert alice_ov.status_code == 200
+    assert alice_ov.json()["total_users"] == 3
+    assert alice_ov.json()["admin_users"] == 2
+    assert alice_ov.json()["free_users"] == 1
+
+    alice_sub = client.get("/api/v1/users/me/subscription", headers=alice_headers)
+    assert alice_sub.status_code == 200
+    assert alice_sub.json()["plan_tier"] == "premium"
+    assert alice_sub.json()["max_devices"] == 25
+
+    # Owner revokes Alice's admin role -> admin endpoint immediately returns 403
+    demote = client.post(f"/api/v1/admin/users/{alice_id}/role?role=user", headers=owner_headers)
+    assert demote.status_code == 200
+    assert demote.json()["role"] == "user"
+    assert client.get("/api/v1/admin/overview", headers=alice_headers).status_code == 403
+
+
+def test_download_client_archives_for_all_platforms():
+    import io
+    import zipfile
+
+    expected = {
+        "windows": "silent-vpn-windows/Run-SilentVPN-Client.bat",
+        "macos": "silent-vpn-macos/Run-SilentVPN-macOS.command",
+        "linux": "silent-vpn-linux/run_silent_vpn_linux.sh",
+        "android": "silent-vpn-android/ANDROID_SETUP.md",
+        "all": "silent-vpn-client/silent_vpn_daemon.py",
+    }
+    for plat, marker_file in expected.items():
+        res = client.get(f"/api/v1/downloads/client?platform={plat}")
+        assert res.status_code == 200
+        assert res.headers["content-type"] == "application/zip"
+        with zipfile.ZipFile(io.BytesIO(res.content), "r") as zf:
+            names = zf.namelist()
+            assert marker_file in names, f"{marker_file} missing from {plat} archive: {names}"

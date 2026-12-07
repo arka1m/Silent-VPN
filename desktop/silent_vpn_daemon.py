@@ -34,7 +34,7 @@ from cryptography.hazmat.primitives.serialization import (
     PrivateFormat,
     PublicFormat,
 )
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -144,11 +144,19 @@ engine_state = LocalEngineState()
 app = FastAPI(title="SILENT VPN Local Engine", version="0.3.1")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
-    allow_credentials=True,
+    allow_origins=["*"],
+    allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def allow_private_network_access(request: Request, call_next):
+    response = await call_next(request)
+    if request.headers.get("access-control-request-private-network") == "true":
+        response.headers["Access-Control-Allow-Private-Network"] = "true"
+    return response
 
 
 class KeygenResponse(BaseModel):
@@ -453,6 +461,13 @@ def install_xray_binary() -> dict:
     if is_win:
         asset_name = "Xray-windows-64.zip"
         exe_name = "xray.exe"
+    elif sys_name == "darwin":
+        asset_name = (
+            "Xray-macos-arm64-v8a.zip"
+            if ("arm" in machine or "aarch64" in machine)
+            else "Xray-macos-64.zip"
+        )
+        exe_name = "xray"
     elif sys_name == "linux":
         asset_name = (
             "Xray-linux-arm64-v8a.zip"

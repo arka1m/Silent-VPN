@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 from app.api.deps import record_audit_log, require_admin
 from app.core.config import get_settings
@@ -24,6 +24,23 @@ def admin_overview(
     db: Session = Depends(get_db),
 ) -> AdminOverviewResponse:
     total_users = db.scalar(select(func.count()).select_from(User)) or 0
+    admin_users = db.scalar(select(func.count()).select_from(User).where(User.role == "admin")) or 0
+    pro_users = (
+        db.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(and_(User.role != "admin", User.plan_tier == "premium"))
+        )
+        or 0
+    )
+    free_users = (
+        db.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(and_(User.role != "admin", User.plan_tier == "free"))
+        )
+        or 0
+    )
     active_devices = (
         db.scalar(select(func.count()).select_from(Device).where(Device.is_revoked.is_(False))) or 0
     )
@@ -42,6 +59,9 @@ def admin_overview(
 
     return AdminOverviewResponse(
         total_users=int(total_users),
+        admin_users=int(admin_users),
+        pro_users=int(pro_users),
+        free_users=int(free_users),
         active_devices=int(active_devices),
         online_servers=int(online_servers),
         total_servers=int(total_servers),
@@ -84,6 +104,42 @@ def admin_set_user_plan(
         target_type="user",
         target_id=str(user.id),
         detail=f"plan_tier={plan_tier}",
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    db.refresh(user)
+    return UserPublic.model_validate(user)
+
+
+@router.post("/users/{user_id}/role", response_model=UserPublic)
+def admin_set_user_role(
+    user_id: int,
+    role: str,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> UserPublic:
+    if role not in ("user", "admin"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid role.")
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    if user.id == admin.id and role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot demote your own active administrator account.",
+        )
+
+    user.role = role
+    if role == "admin":
+        user.plan_tier = "premium"
+    record_audit_log(
+        db,
+        actor=admin,
+        action="ADMIN_UPDATE_USER_ROLE",
+        target_type="user",
+        target_id=str(user.id),
+        detail=f"role={role}",
         ip_address=request.client.host if request.client else "",
     )
     db.commit()

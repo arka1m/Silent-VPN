@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   adminRevokeDevice,
   adminSetUserPlan,
+  adminSetUserRole,
   adminUpdateTicketStatus,
   fetchAdminAuditLogs,
   fetchAdminDevices,
@@ -65,9 +66,26 @@ export const AdminPage: React.FC = () => {
 
   const handlePlanToggle = async (targetUser: UserProfile) => {
     if (!accessToken) return;
-    const nextPlan = targetUser.plan_tier === 'free' ? 'premium' : 'free';
-    await adminSetUserPlan(accessToken, targetUser.id, nextPlan);
-    await loadAdminData();
+    setError(null);
+    try {
+      const nextPlan = targetUser.plan_tier === 'free' ? 'premium' : 'free';
+      await adminSetUserPlan(accessToken, targetUser.id, nextPlan);
+      await loadAdminData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update user plan.');
+    }
+  };
+
+  const handleRoleToggle = async (targetUser: UserProfile) => {
+    if (!accessToken) return;
+    setError(null);
+    try {
+      const nextRole = targetUser.role === 'admin' ? 'user' : 'admin';
+      await adminSetUserRole(accessToken, targetUser.id, nextRole);
+      await loadAdminData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update user role.');
+    }
   };
 
   const handleRevoke = async (deviceId: number) => {
@@ -130,12 +148,25 @@ export const AdminPage: React.FC = () => {
       {/* Telemetry Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {[
-          { label: 'Registered Users', icon: Users, value: overview ? String(overview.total_users) : '--' },
-          { label: 'Active Devices / Peers', icon: Activity, value: overview ? String(overview.active_devices) : '--' },
+          {
+            label: 'Registered Users',
+            icon: Users,
+            value: overview ? String(overview.total_users) : '--',
+            subtext: overview
+              ? `Admins: ${overview.admin_users} · Pro: ${overview.pro_users} · Free: ${overview.free_users}`
+              : 'Awaiting Admin JWT',
+          },
+          {
+            label: 'Active Devices / Peers',
+            icon: Activity,
+            value: overview ? String(overview.active_devices) : '--',
+            subtext: overview ? 'Live Backend Query' : 'Awaiting Admin JWT',
+          },
           {
             label: 'Online Exit Nodes',
             icon: Server,
             value: overview ? `${overview.online_servers} / ${overview.total_servers}` : '0 / 5',
+            subtext: overview ? 'Live Backend Query' : 'Awaiting Admin JWT',
           },
           {
             label: 'Cluster CPU / RAM',
@@ -144,17 +175,16 @@ export const AdminPage: React.FC = () => {
               overview && overview.avg_cpu_percent !== null
                 ? `${overview.avg_cpu_percent}% / ${overview.avg_ram_percent}%`
                 : '-- / --',
+            subtext: overview ? 'Live Backend Query' : 'Awaiting Admin JWT',
           },
-        ].map(({ label, icon: Icon, value }) => (
+        ].map(({ label, icon: Icon, value, subtext }) => (
           <div key={label} className="rounded-2xl border border-emerald-500/15 bg-[#08120e] p-5">
             <div className="flex items-center justify-between text-xs text-zinc-400">
               <span>{label}</span>
               <Icon className="h-4 w-4 text-zinc-500" />
             </div>
             <div className="mt-3 font-mono text-2xl font-bold text-zinc-200">{value}</div>
-            <div className="mt-1 font-mono text-[11px] text-zinc-500">
-              {overview ? 'Live Backend Query' : 'Awaiting Admin JWT'}
-            </div>
+            <div className="mt-1 font-mono text-[11px] text-zinc-500">{subtext}</div>
           </div>
         ))}
       </div>
@@ -163,31 +193,71 @@ export const AdminPage: React.FC = () => {
         <div className="mt-8 grid gap-6 lg:grid-cols-2">
           {/* Users Management */}
           <div className="rounded-2xl border border-emerald-500/20 bg-[#08120e] p-6">
-            <h2 className="mb-4 flex items-center gap-2 text-base font-bold text-white">
-              <Users className="h-4 w-4 text-[#00ff88]" />
-              Users ({users.length})
-            </h2>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-base font-bold text-white">
+                <Users className="h-4 w-4 text-[#00ff88]" />
+                Users ({users.length})
+              </h2>
+              {overview && (
+                <span className="font-mono text-[11px] text-zinc-400">
+                  {overview.admin_users} Admin(s) · Admins inherit Pro automatically
+                </span>
+              )}
+            </div>
             <div className="space-y-2.5">
-              {users.map((u) => (
-                <div
-                  key={u.id}
-                  className="flex items-center justify-between rounded-xl bg-[#040706] px-4 py-3 text-xs"
-                >
-                  <div>
-                    <div className="font-semibold text-white">{u.email}</div>
-                    <div className="font-mono text-zinc-500">
-                      role={u.role} · plan={u.plan_tier}
+              {users.map((u) => {
+                const isSelf = u.id === user?.id;
+                return (
+                  <div
+                    key={u.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#040706] px-4 py-3 text-xs"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2 font-semibold text-white">
+                        <span>{u.email}</span>
+                        {u.role === 'admin' && (
+                          <span className="rounded bg-[#00ff88]/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-[#00ff88]">
+                            ADMIN
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono text-zinc-500">
+                        role={u.role} · plan={u.plan_tier}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handlePlanToggle(u)}
+                        className="rounded-lg border border-emerald-500/30 px-2.5 py-1 font-mono text-[11px] text-[#00ff88] hover:border-[#00ff88]"
+                      >
+                        Switch to {u.plan_tier === 'free' ? 'PREMIUM' : 'FREE'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSelf}
+                        title={
+                          isSelf
+                            ? 'You cannot demote your current signed-in admin account'
+                            : u.role === 'admin'
+                              ? 'Revoke admin role'
+                              : 'Promote user to admin (grants Admin Console + Pro access)'
+                        }
+                        onClick={() => void handleRoleToggle(u)}
+                        className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
+                          isSelf
+                            ? 'cursor-not-allowed border-zinc-700 text-zinc-500'
+                            : u.role === 'admin'
+                              ? 'border-amber-500/40 text-amber-300 hover:border-amber-400'
+                              : 'border-cyan-500/40 text-cyan-300 hover:border-cyan-400'
+                        }`}
+                      >
+                        {isSelf ? 'Current Admin' : u.role === 'admin' ? 'Revoke Admin' : 'Make Admin'}
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handlePlanToggle(u)}
-                    className="rounded-lg border border-emerald-500/30 px-2.5 py-1 font-mono text-[11px] text-[#00ff88] hover:border-[#00ff88]"
-                  >
-                    Switch to {u.plan_tier === 'free' ? 'PREMIUM' : 'FREE'}
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

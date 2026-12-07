@@ -1,0 +1,263 @@
+import React from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Apple,
+  ArrowRight,
+  Download,
+  KeyRound,
+  Laptop,
+  ShieldCheck,
+  Smartphone,
+  Terminal,
+  Zap,
+} from 'lucide-react';
+import { StatusBadge } from '../components/StatusBadge';
+import { API_BASE_URL } from '../services/apiClient';
+
+interface PlatformCard {
+  id: 'windows' | 'macos' | 'linux' | 'android';
+  name: string;
+  subtitle: string;
+  filename: string;
+  badgeLabel: string;
+  badgeTone: 'online' | 'planned';
+  icon: React.FC<{ className?: string }>;
+  ctaLabel: string;
+  highlights: string[];
+  secondaryTo?: string;
+  secondaryLabel?: string;
+}
+
+const PLATFORMS: PlatformCard[] = [
+  {
+    id: 'windows',
+    name: 'Windows',
+    subtitle: 'Windows 10 & Windows 11 (x64)',
+    filename: 'silent-vpn-windows.zip',
+    badgeLabel: 'Instant ZIP · One-Click',
+    badgeTone: 'online',
+    icon: Laptop,
+    ctaLabel: 'Download for Windows (.zip)',
+    highlights: [
+      'Includes silent_vpn_daemon.py + Run-SilentVPN-Client.bat',
+      'One-click Xray-core download into ~/.silentvpn/bin/',
+      'Supports VLESS+REALITY, Shadowsocks-2022 & WireGuard',
+    ],
+  },
+  {
+    id: 'macos',
+    name: 'macOS',
+    subtitle: 'Apple Silicon (M1–M4) & Intel Macs',
+    filename: 'silent-vpn-macos.zip',
+    badgeLabel: 'Universal macOS (.zip)',
+    badgeTone: 'online',
+    icon: Apple,
+    ctaLabel: 'Download for macOS (.zip)',
+    highlights: [
+      'Includes double-clickable Run-SilentVPN-macOS.command',
+      'Auto-installs native Xray-macos-arm64-v8a or Intel binary',
+      'Local SOCKS5/HTTP proxy + Curve25519 key ownership',
+    ],
+  },
+  {
+    id: 'linux',
+    name: 'Linux',
+    subtitle: 'Ubuntu, Debian, Fedora & Arch (x64 / ARM64)',
+    filename: 'silent-vpn-linux.zip',
+    badgeLabel: 'Desktop + CLI Ready',
+    badgeTone: 'online',
+    icon: Terminal,
+    ctaLabel: 'Download for Linux (.zip)',
+    highlights: [
+      'Includes executable run_silent_vpn_linux.sh + CLI client',
+      'Native WireGuard (wg-quick), Xray-core & Shadowsocks-2022',
+      'Systemd/headless friendly via silent_vpn_cli.py',
+    ],
+  },
+  {
+    id: 'android',
+    name: 'Android',
+    subtitle: 'Import into v2rayNG, NekoBox or WireGuard Android',
+    filename: 'silent-vpn-android-setup.zip',
+    badgeLabel: 'APK Build Pending (Phase 6)',
+    badgeTone: 'planned',
+    icon: Smartphone,
+    ctaLabel: 'Download Android Setup Guide (.zip)',
+    highlights: [
+      'Real share URIs (vless:// & ss://) generated in Devices & Keys',
+      'Native WireGuard .conf download with zero server key custody',
+      'Signed Android .apk native app scheduled for Phase 6',
+    ],
+    secondaryTo: '/dashboard/devices',
+    secondaryLabel: 'Generate Android Key / URI →',
+  },
+];
+
+export const DownloadPage: React.FC = () => {
+  return (
+    <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
+      {/* Header */}
+      <div className="flex flex-col justify-between gap-6 border-b border-emerald-500/15 pb-10 lg:flex-row lg:items-end">
+        <div className="max-w-3xl">
+          <div className="mb-3">
+            <StatusBadge tone="online" label="Cross-Platform Client Distribution" pulse />
+          </div>
+          <h1 className="text-4xl font-extrabold tracking-tight text-white sm:text-5xl">
+            Download <span className="text-[#00ff88]">SILENT VPN</span>
+          </h1>
+          <p className="mt-4 text-lg leading-relaxed text-zinc-300">
+            Download the client for Windows, macOS, Linux, or Android setup, sign in with a free or
+            Pro account, and click <strong className="text-white">Connect</strong> once—server
+            selection and local Curve25519 key generation happen automatically.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-3">
+          <a
+            href={`${API_BASE_URL}/downloads/client?platform=all`}
+            download="silent-vpn-client.zip"
+            className="glow-neon inline-flex items-center gap-2 rounded-xl bg-[#00ff88] px-5 py-3 text-sm font-bold text-[#040706] transition hover:bg-emerald-300"
+          >
+            <Download className="h-4 w-4" />
+            All Platforms Bundle (.zip)
+          </a>
+          <Link
+            to="/register"
+            className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-[#08120e] px-5 py-3 text-sm font-semibold text-white hover:border-[#00ff88]"
+          >
+            Create Free Account
+            <ArrowRight className="h-4 w-4" />
+          </Link>
+        </div>
+      </div>
+
+      {/* Platform Grid */}
+      <div className="mt-10 grid gap-6 md:grid-cols-2">
+        {PLATFORMS.map((p) => {
+          const Icon = p.icon;
+          const downloadHref = `${API_BASE_URL}/downloads/client?platform=${p.id}`;
+          return (
+            <div
+              key={p.id}
+              className="glow-card flex flex-col justify-between rounded-2xl border border-emerald-500/20 bg-[#08120e] p-6 transition hover:border-[#00ff88]/45"
+            >
+              <div>
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="inline-flex rounded-xl border border-[#00ff88]/25 bg-[#00ff88]/10 p-3 text-[#00ff88]">
+                      <Icon className="h-6 w-6" />
+                    </div>
+                    <div>
+                      <h2 className="text-xl font-bold text-white">{p.name}</h2>
+                      <p className="text-xs text-zinc-400">{p.subtitle}</p>
+                    </div>
+                  </div>
+                  <StatusBadge tone={p.badgeTone} label={p.badgeLabel} />
+                </div>
+
+                <ul className="mt-5 space-y-2 text-sm text-zinc-300">
+                  {p.highlights.map((item) => (
+                    <li key={item} className="flex items-start gap-2">
+                      <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#00ff88]" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-emerald-500/15 pt-5">
+                <a
+                  href={downloadHref}
+                  download={p.filename}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#00ff88] px-4 py-2.5 text-xs font-bold text-[#040706] transition hover:bg-emerald-300"
+                >
+                  <Download className="h-4 w-4" />
+                  {p.ctaLabel}
+                </a>
+                {p.secondaryTo && p.secondaryLabel && (
+                  <Link
+                    to={p.secondaryTo}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-[#040706] px-4 py-2.5 text-xs font-semibold text-emerald-300 hover:border-[#00ff88]"
+                  >
+                    {p.secondaryLabel}
+                  </Link>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Zero-Config Flow + Tier Breakdown */}
+      <div className="mt-12 grid gap-6 lg:grid-cols-12">
+        <div className="rounded-2xl border border-emerald-500/20 bg-[#08120e] p-6 lg:col-span-7">
+          <div className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-[#00ff88]">
+            <Zap className="h-4 w-4" />
+            3-Step Zero-Config Connect Flow
+          </div>
+          <h2 className="mt-2 text-2xl font-bold text-white">From Download to Encrypted Tunnel in Seconds</h2>
+          <div className="mt-5 grid gap-4 sm:grid-cols-3">
+            {[
+              {
+                step: '01',
+                title: 'Run Local Client',
+                desc: 'Extract the ZIP for your OS and start the launcher script. It runs locally on 127.0.0.1:41990.',
+              },
+              {
+                step: '02',
+                title: 'Sign In (Free or Pro)',
+                desc: 'Create a free account in seconds. No manual server IP or key forms required.',
+              },
+              {
+                step: '03',
+                title: 'Click Connect Once',
+                desc: 'Dashboard generates a Curve25519 key locally, selects your fastest allowed server, and connects.',
+              },
+            ].map((item) => (
+              <div key={item.step} className="rounded-xl border border-emerald-500/15 bg-[#040706] p-4">
+                <div className="font-mono text-xs font-bold text-[#00ff88]">STEP {item.step}</div>
+                <div className="mt-1 font-semibold text-white">{item.title}</div>
+                <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">{item.desc}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-emerald-500/20 bg-[#08120e] p-6 lg:col-span-5">
+          <div className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-[#00ff88]">
+            <KeyRound className="h-4 w-4" />
+            Access Tiers &amp; Governance
+          </div>
+          <h2 className="mt-2 text-xl font-bold text-white">Free Access, Paid Pro &amp; Selected Admins</h2>
+          <ul className="mt-4 space-y-3 text-xs leading-relaxed text-zinc-300">
+            <li className="rounded-xl border border-emerald-500/15 bg-[#040706] p-3">
+              <strong className="text-white">Free Users:</strong> Automatic Free-tier node routing,
+              1 active device key, VLESS+REALITY / Shadowsocks-2022 / WireGuard.
+            </li>
+            <li className="rounded-xl border border-emerald-500/15 bg-[#040706] p-3">
+              <strong className="text-white">Pro Tier (Paid Upgrade):</strong> Premium exit regions
+              (Germany, USA, UK), dual-layer WireGuard-over-TCP-443, Split Tunneling &amp; 10 devices.
+            </li>
+            <li className="rounded-xl border border-emerald-500/15 bg-[#040706] p-3">
+              <strong className="text-[#00ff88]">Owner-Selected Admins:</strong> Promoted in the
+              Admin Console by the site owner—full Admin Console + Pro tier unlocked automatically.
+            </li>
+          </ul>
+          <div className="mt-4 flex flex-wrap gap-3 text-xs font-semibold">
+            <Link to="/pricing" className="text-[#00ff88] hover:underline">
+              Compare Free vs. Pro →
+            </Link>
+            <a
+              href="https://github.com/arka1m/Silent-VPN"
+              target="_blank"
+              rel="noreferrer"
+              className="text-zinc-300 hover:text-white hover:underline"
+            >
+              Inspect Source on GitHub →
+            </a>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

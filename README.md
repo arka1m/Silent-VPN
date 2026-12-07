@@ -15,9 +15,9 @@ A production-oriented, multi-transport VPN platform powered by **WireGuard**, **
 - **Leak Defense:** Tunnel-bound `Unbound` local DNS resolver, QUIC UDP/443 blackhole routing, and OS-level Kill Switch / IPv6 leak blueprints.
 
 ### Full-Stack Platform
-- **Web Platform & Dashboards (`frontend/`):** 16-route dark cybersecurity interface (React 19, TypeScript, Vite, Tailwind CSS) including interactive SVG world map, User Command Center, Stealth Transport selector, Device Key manager, Support center, and RBAC-protected Admin Console.
-- **Control Plane API (`backend/`):** FastAPI with **Argon2id** password hashing, short-lived JWTs + single-use rotating refresh tokens, sliding-window rate limiting, `/32` IPAM IP allocation, Curve25519 public-key validation, support ticket persistence, and immutable admin audit logs.
-- **Local In-App Engine (`desktop/`):** Loopback daemon (`127.0.0.1:41990`) providing local Curve25519 key storage (`~/.silentvpn/keys/`), one-click `Xray-core` installer with live progress, real process-based tunnel control, and live public IP verification.
+- **Web Platform, Download Center & Dashboards (`frontend/`):** 17-route dark cybersecurity website (React 19, TypeScript, Vite, Tailwind CSS) including interactive SVG world map, cross-platform Download Center (`/download` for Windows, macOS, Linux & Android setup), 1-Click Auto-Connect Dashboard, Stealth Transport selector, Device Key manager, Support center, and RBAC-protected Admin Console with user role promotion (`Make Admin` / `Revoke Admin`).
+- **Control Plane API (`backend/`):** FastAPI with **Argon2id** password hashing, short-lived JWTs + single-use rotating refresh tokens, sliding-window rate limiting, `/32` IPAM IP allocation, Curve25519 public-key validation, tier-aware `/servers/fastest` selection, multi-platform `/downloads/client` archive streaming, support ticket persistence, and immutable admin audit logs.
+- **Local In-App Engine (`desktop/`):** Loopback daemon (`127.0.0.1:41990`) providing local Curve25519 key storage (`~/.silentvpn/keys/`), one-click `Xray-core` installer (Windows, macOS Apple Silicon/Intel, Linux x64/ARM64) with live progress, real process-based tunnel control, and live public IP verification.
 - **Exit Node Automation (`vpn-server/`, `infra/`):** Hardening scripts (`ufw`, `fail2ban`, `sshd`), WireGuard + `Unbound` setup, anti-DPI stack installer, and `node_agent.py` syncing WireGuard peers + Xray/SS2022 credentials with live CPU/RAM/bandwidth telemetry.
 
 ---

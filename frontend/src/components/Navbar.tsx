@@ -8,6 +8,7 @@ const PRIMARY_LINKS = [
   { to: '/features', label: 'Features' },
   { to: '/locations', label: 'Locations' },
   { to: '/pricing', label: 'Pricing' },
+  { to: '/download', label: 'Download' },
   { to: '/about', label: 'About' },
   { to: '/contact', label: 'Support' },
 ];
@@ -18,8 +19,7 @@ export const Navbar: React.FC = () => {
   const navigate = useNavigate();
 
   const navClass = ({ isActive }: { isActive: boolean }) =>
-    `text-sm font-medium transition-colors ${
-      isActive ? 'text-[#00ff88]' : 'text-zinc-300 hover:text-white'
+    `text-sm font-medium transition-colors ${isActive ? 'text-[#00ff88]' : 'text-zinc-300 hover:text-white'
     }`;
 
   const handleLogout = async () => {
@@ -48,8 +48,7 @@ export const Navbar: React.FC = () => {
           <NavLink
             to="/admin"
             className={({ isActive }) =>
-              `inline-flex items-center gap-1 text-xs font-mono uppercase tracking-wider transition-colors ${
-                isActive ? 'text-[#00ff88]' : 'text-zinc-400 hover:text-emerald-300'
+              `inline-flex items-center gap-1 text-xs font-mono uppercase tracking-wider transition-colors ${isActive ? 'text-[#00ff88]' : 'text-zinc-400 hover:text-emerald-300'
               }`
             }
           >

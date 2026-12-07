@@ -139,6 +139,29 @@ export async function fetchServers(): Promise<ServerLocation[]> {
   }));
 }
 
+export function fetchFastestServer(accessToken?: string | null): Promise<ServerLocation> {
+  return apiRequest<ApiServerRow>('/servers/fastest', {}, accessToken).then((r) => ({
+    id: r.id,
+    country: r.country,
+    city: r.city,
+    countryCode: r.country_code,
+    regionLabel: r.region_label,
+    tier: r.tier,
+    status: r.status,
+    protocol: r.protocol,
+    endpointHost: r.endpoint_host,
+    listenPort: r.listen_port,
+    latencyMs: r.latency_ms,
+    loadPercent: r.load_percent,
+    cpuPercent: r.cpu_percent,
+    ramPercent: r.ram_percent,
+    activePeers: r.active_peers,
+    mapX: r.map_x,
+    mapY: r.map_y,
+    notes: r.notes,
+  }));
+}
+
 export function registerAccount(payload: {
   full_name: string;
   email: string;
@@ -263,6 +286,18 @@ export function adminSetUserPlan(
 ): Promise<UserProfile> {
   return apiRequest<UserProfile>(
     `/admin/users/${userId}/plan?plan_tier=${planTier}`,
+    { method: 'POST' },
+    accessToken
+  );
+}
+
+export function adminSetUserRole(
+  accessToken: string,
+  userId: number,
+  role: 'user' | 'admin'
+): Promise<UserProfile> {
+  return apiRequest<UserProfile>(
+    `/admin/users/${userId}/role?role=${role}`,
     { method: 'POST' },
     accessToken
   );

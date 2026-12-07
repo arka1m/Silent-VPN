@@ -229,6 +229,9 @@ class SupportTicketPublic(BaseModel):
 # --- Admin ---
 class AdminOverviewResponse(BaseModel):
     total_users: int
+    admin_users: int
+    pro_users: int
+    free_users: int
     active_devices: int
     online_servers: int
     total_servers: int

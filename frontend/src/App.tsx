@@ -8,6 +8,7 @@ import { AdminPage } from './pages/AdminPage';
 import { ContactPage } from './pages/ContactPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DevicesPage } from './pages/DevicesPage';
+import { DownloadPage } from './pages/DownloadPage';
 import { FeaturesPage } from './pages/FeaturesPage';
 import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { HomePage } from './pages/HomePage';
@@ -55,6 +56,7 @@ export const AppRoutes: React.FC = () => (
           <Route path="/features" element={<FeaturesPage />} />
           <Route path="/locations" element={<LocationsPage />} />
           <Route path="/pricing" element={<PricingPage />} />
+          <Route path="/download" element={<DownloadPage />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />

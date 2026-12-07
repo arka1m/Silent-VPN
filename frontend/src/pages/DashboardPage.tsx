@@ -21,11 +21,20 @@ import { StatusBadge } from '../components/StatusBadge';
 import { WorldMap } from '../components/WorldMap';
 import { useAuth } from '../context/AuthContext';
 import { PLANNED_SERVER_LOCATIONS } from '../data/vpnCatalog';
-import { API_BASE_URL, fetchMyDevices, fetchServers, probeBackendHealth } from '../services/apiClient';
+import {
+  API_BASE_URL,
+  fetchFastestServer,
+  fetchMyDevices,
+  fetchServers,
+  probeBackendHealth,
+  registerNewDevice,
+  revokeMyDevice,
+} from '../services/apiClient';
 import {
   checkPublicIpViaLocalDaemon,
   connectViaLocalDaemon,
   disconnectViaLocalDaemon,
+  generateKeyViaLocalDaemon,
   installXrayViaLocalDaemon,
   probeLocalDaemon,
 } from '../services/localDaemonClient';
@@ -95,9 +104,11 @@ export const DashboardPage: React.FC = () => {
       setDevices([]);
     }
 
-    // Prefer online server or a server matching the user's registered device
+    // Prefer allowed online server or a server matching the user's registered device
     setSelectedNode((prev) => {
-      const onlineMatch = loadedServers.find((s) => s.status === 'online');
+      const onlineMatch =
+        loadedServers.find((s) => s.status === 'online' && (hasProAccess || s.tier === 'free')) ??
+        loadedServers.find((s) => s.status === 'online');
       const devMatch = activeDevices.length
         ? loadedServers.find((s) => s.id === activeDevices[0].server_id)
         : undefined;
@@ -139,32 +150,108 @@ export const DashboardPage: React.FC = () => {
 
   const activeDeviceForNode = devices.find((d) => d.server_id === selectedNode.id);
   const onlineCount = servers.filter((s) => s.status === 'online').length;
+  const hasAllowedOnlineServer = servers.some(
+    (s) => s.status === 'online' && (hasProAccess || s.tier === 'free')
+  );
   const isTunnelConnected = daemon?.tunnel_state === 'connected';
   const canConnectLocally = Boolean(
-    daemon?.daemon_online &&
-      isAuthenticated &&
-      accessToken &&
-      activeDeviceForNode &&
-      selectedNode.status === 'online'
+    daemon?.daemon_online && isAuthenticated && accessToken && hasAllowedOnlineServer
   );
+
+  const provisionAndConnectNode = async (
+    token: string,
+    targetNode: ServerLocation,
+    currentDevices: DeviceRecord[],
+    existingDeviceToReplace?: DeviceRecord
+  ) => {
+    setActionNotice(`Generating Curve25519 key & auto-registering ${targetNode.city} node...`);
+    const pubKey = await generateKeyViaLocalDaemon();
+    if (!pubKey) {
+      throw new Error('Local Client Engine could not generate a Curve25519 key.');
+    }
+
+    if (existingDeviceToReplace) {
+      await revokeMyDevice(token, existingDeviceToReplace.id);
+    } else if (!hasProAccess && currentDevices.length >= 1) {
+      await revokeMyDevice(token, currentDevices[0].id);
+    }
+
+    const platform = /mac/i.test(navigator.userAgent)
+      ? 'macos'
+      : /linux/i.test(navigator.userAgent)
+        ? 'linux'
+        : 'windows';
+    const transportToUse: TransportMode =
+      !hasProAccess && selectedTransport === 'wireguard-over-tls443'
+        ? 'vless-reality'
+        : selectedTransport;
+
+    const created = await registerNewDevice(token, {
+      device_name: `SILENT-Quick (${platform})`,
+      platform,
+      transport_mode: transportToUse,
+      server_id: targetNode.id,
+      public_key: pubKey,
+    });
+
+    const updated = await connectViaLocalDaemon({
+      api_base_url: API_BASE_URL,
+      access_token: token,
+      device_id: created.id,
+      device_public_key: created.public_key,
+      transport_mode: transportToUse,
+    });
+    setDaemon(updated);
+    const refreshedDevices = await fetchMyDevices(token);
+    setDevices(refreshedDevices.filter((d) => !d.is_revoked));
+    setActionNotice(`Auto-configured device key & connected to ${targetNode.country} (${targetNode.city}).`);
+  };
 
   const handleToggleTunnel = async () => {
     setActionError(null);
+    setActionNotice(null);
     if (!daemon?.daemon_online) return;
     setBusy(true);
     try {
       if (isTunnelConnected) {
         const updated = await disconnectViaLocalDaemon();
         setDaemon(updated);
-      } else if (accessToken && activeDeviceForNode) {
-        const updated = await connectViaLocalDaemon({
-          api_base_url: API_BASE_URL,
-          access_token: accessToken,
-          device_id: activeDeviceForNode.id,
-          device_public_key: activeDeviceForNode.public_key,
-          transport_mode: selectedTransport,
-        });
-        setDaemon(updated);
+        setActionNotice('VPN tunnel disconnected.');
+      } else if (accessToken) {
+        let targetNode = selectedNode;
+        if (targetNode.status !== 'online' || (!hasProAccess && targetNode.tier === 'premium')) {
+          targetNode = await fetchFastestServer(accessToken);
+          setSelectedNode(targetNode);
+        }
+
+        const matchedDevice = devices.find((d) => d.server_id === targetNode.id);
+        const transportToUse: TransportMode =
+          !hasProAccess && selectedTransport === 'wireguard-over-tls443'
+            ? 'vless-reality'
+            : selectedTransport;
+
+        if (matchedDevice) {
+          try {
+            const updated = await connectViaLocalDaemon({
+              api_base_url: API_BASE_URL,
+              access_token: accessToken,
+              device_id: matchedDevice.id,
+              device_public_key: matchedDevice.public_key,
+              transport_mode: transportToUse,
+            });
+            setDaemon(updated);
+            setActionNotice(`Connected to ${targetNode.country} (${targetNode.city}).`);
+          } catch (connectErr) {
+            const msg = connectErr instanceof Error ? connectErr.message : '';
+            if (/private key not found/i.test(msg)) {
+              await provisionAndConnectNode(accessToken, targetNode, devices, matchedDevice);
+            } else {
+              throw connectErr;
+            }
+          }
+        } else {
+          await provisionAndConnectNode(accessToken, targetNode, devices);
+        }
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Tunnel action failed.');
@@ -278,16 +365,15 @@ export const DashboardPage: React.FC = () => {
                 onClick={() => void handleToggleTunnel()}
                 title={
                   canConnectLocally || isTunnelConnected
-                    ? 'Start or stop local SILENT VPN transport'
-                    : 'Requires Local Client Engine + Registered Device Key + Online Ubuntu VM Node'
+                    ? '1-Click Connect: auto-selects fastest allowed server & generates key if needed'
+                    : 'Requires running Local SILENT VPN Client + Signed-In Account + Online Server Node'
                 }
-                className={`flex h-36 w-36 flex-col items-center justify-center rounded-full border-2 transition ${
-                  isTunnelConnected
-                    ? 'border-[#00ff88] bg-[#00ff88]/15 text-[#00ff88] shadow-[0_0_32px_rgba(0,255,136,0.3)] hover:bg-[#00ff88]/25'
-                    : canConnectLocally
-                      ? 'border-emerald-400 bg-[#0c1f16] text-white hover:border-[#00ff88] hover:text-[#00ff88]'
-                      : 'cursor-not-allowed border-zinc-700 bg-[#040706] text-zinc-500 shadow-inner'
-                }`}
+                className={`flex h-36 w-36 flex-col items-center justify-center rounded-full border-2 transition ${isTunnelConnected
+                  ? 'border-[#00ff88] bg-[#00ff88]/15 text-[#00ff88] shadow-[0_0_32px_rgba(0,255,136,0.3)] hover:bg-[#00ff88]/25'
+                  : canConnectLocally
+                    ? 'border-emerald-400 bg-[#0c1f16] text-white hover:border-[#00ff88] hover:text-[#00ff88]'
+                    : 'cursor-not-allowed border-zinc-700 bg-[#040706] text-zinc-500 shadow-inner'
+                  }`}
               >
                 <Power className="h-9 w-9" />
                 <span className="mt-2 font-mono text-xs font-bold uppercase tracking-wider">
@@ -458,7 +544,7 @@ export const DashboardPage: React.FC = () => {
                         className="inline-flex items-center gap-1.5 rounded-lg bg-[#00ff88] px-3 py-1.5 font-mono text-[11px] font-bold text-[#040706] transition hover:bg-emerald-300 disabled:opacity-60"
                       >
                         {daemon.installer?.state === 'downloading' ||
-                        daemon.installer?.state === 'extracting'
+                          daemon.installer?.state === 'extracting'
                           ? `${daemon.installer.message} (${daemon.installer.percent}%)`
                           : installingXray
                             ? 'Starting Xray Installer...'
@@ -466,13 +552,13 @@ export const DashboardPage: React.FC = () => {
                       </button>
                       {(daemon.installer?.state === 'downloading' ||
                         daemon.installer?.state === 'extracting') && (
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-                          <div
-                            className="h-full bg-[#00ff88] transition-all"
-                            style={{ width: `${daemon.installer.percent}%` }}
-                          />
-                        </div>
-                      )}
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                            <div
+                              className="h-full bg-[#00ff88] transition-all"
+                              style={{ width: `${daemon.installer.percent}%` }}
+                            />
+                          </div>
+                        )}
                     </div>
                   )}
                   {daemon.socks_proxy && (
@@ -483,10 +569,18 @@ export const DashboardPage: React.FC = () => {
                   )}
                 </div>
               ) : (
-                <p className="mt-1 text-[11px] text-zinc-500">
-                  Start <code className="text-zinc-300">desktop/silent_vpn_daemon.py</code> to enable
-                  in-app connect, local keygen, and real IP checks.
-                </p>
+                <div className="mt-1.5 space-y-2 text-[11px] text-zinc-400">
+                  <p>
+                    Download and run the <strong className="text-zinc-200">SILENT VPN Client</strong> to enable
+                    1-click auto-connect, local keygen, and real IP checks.
+                  </p>
+                  <Link
+                    to="/download"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#00ff88]/15 px-2.5 py-1 text-[11px] font-semibold text-[#00ff88] hover:bg-[#00ff88]/25"
+                  >
+                    Download SILENT VPN App →
+                  </Link>
+                </div>
               )}
             </div>
           </div>
@@ -519,9 +613,8 @@ export const DashboardPage: React.FC = () => {
                     key={loc.id}
                     type="button"
                     onClick={() => setSelectedNode(loc)}
-                    className={`flex w-full items-center justify-between px-3 py-3 text-left transition ${
-                      active ? 'rounded-xl bg-[#00ff88]/10' : 'hover:bg-[#0c1a14]'
-                    }`}
+                    className={`flex w-full items-center justify-between px-3 py-3 text-left transition ${active ? 'rounded-xl bg-[#00ff88]/10' : 'hover:bg-[#0c1a14]'
+                      }`}
                   >
                     <div>
                       <div className="text-sm font-semibold text-white">

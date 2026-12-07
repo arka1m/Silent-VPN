@@ -2,9 +2,10 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.api.deps import verify_node_agent
+from app.api.deps import get_optional_current_user, verify_node_agent
+from app.api.routes.users import effective_plan_tier
 from app.core.database import get_db
-from app.models.entities import Device, VpnServer
+from app.models.entities import Device, User, VpnServer
 from app.schemas.api import PeerSyncItem, ServerHeartbeatRequest, ServerPublic
 
 router = APIRouter(prefix="/servers", tags=["servers"])
@@ -17,20 +18,28 @@ def list_servers(db: Session = Depends(get_db)) -> list[ServerPublic]:
 
 
 @router.get("/fastest", response_model=ServerPublic)
-def get_fastest_online_server(db: Session = Depends(get_db)) -> ServerPublic:
+def get_fastest_online_server(
+    current_user: User | None = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+) -> ServerPublic:
     """
-    Selects the lowest-load verified online WireGuard server.
-    Returns 503 if zero servers are actually online (never fakes an online node).
+    Selects the lowest-load verified online VPN server eligible for the caller's plan tier.
+    Free/anonymous callers receive only Free-tier nodes; Pro and Admin callers can auto-select
+    across both Free and Premium nodes. Returns 503 if zero eligible servers are actually online.
     """
-    node = db.scalar(
-        select(VpnServer)
-        .where(VpnServer.status == "online", VpnServer.endpoint_host.is_not(None))
-        .order_by(VpnServer.load_percent.asc(), VpnServer.active_peers.asc())
+    query = select(VpnServer).where(
+        VpnServer.status == "online",
+        VpnServer.endpoint_host.is_not(None),
     )
+    is_pro = current_user is not None and effective_plan_tier(current_user) == "premium"
+    if not is_pro:
+        query = query.where(VpnServer.tier == "free")
+
+    node = db.scalar(query.order_by(VpnServer.load_percent.asc(), VpnServer.active_peers.asc()))
     if node is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="No verified WireGuard servers are currently online.",
+            detail="No eligible verified VPN servers are currently online for your plan.",
         )
     return ServerPublic.model_validate(node)
 

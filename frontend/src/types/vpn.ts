@@ -128,6 +128,9 @@ export interface SupportTicketRecord {
 
 export interface AdminOverview {
   total_users: number;
+  admin_users: number;
+  pro_users: number;
+  free_users: number;
   active_devices: number;
   online_servers: number;
   total_servers: number;

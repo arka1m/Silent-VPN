@@ -44,8 +44,14 @@ export const HomePage: React.FC = () => {
                   <ArrowRight className="h-4 w-4" />
                 </Link>
                 <Link
-                  to="/dashboard"
+                  to="/download"
                   className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-[#08120e] px-6 py-3.5 text-sm font-semibold text-white transition hover:border-[#00ff88]/70"
+                >
+                  Download App
+                </Link>
+                <Link
+                  to="/dashboard"
+                  className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-[#050a08] px-6 py-3.5 text-sm font-semibold text-zinc-200 transition hover:border-emerald-500/50 hover:text-white"
                 >
                   Inspect Live Dashboard
                 </Link>
@@ -79,37 +85,37 @@ export const HomePage: React.FC = () => {
                 <div className="mb-4 flex items-center justify-between border-b border-emerald-500/15 pb-3">
                   <div className="flex items-center gap-2 font-mono text-xs text-[#00ff88]">
                     <Terminal className="h-4 w-4" />
-                    <span>SILENT-VPN // ARCHITECTURE STATUS</span>
+                    <span>SILENT-VPN // PLATFORM ARCHITECTURE</span>
                   </div>
-                  <StatusBadge tone="planned" label="Phase 1 Active" />
+                  <StatusBadge tone="online" label="Control Plane Ready" />
                 </div>
 
                 <div className="space-y-3 font-mono text-xs">
                   <div className="flex items-center justify-between rounded-lg bg-[#040706] px-3.5 py-2.5">
-                    <span className="text-zinc-400">Tunnel Protocol</span>
-                    <span className="text-[#00ff88]">WireGuard (UDP/51820)</span>
+                    <span className="text-zinc-400">Stealth Transports</span>
+                    <span className="text-[#00ff88]">REALITY · SS2022 · WG</span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-lg bg-[#040706] px-3.5 py-2.5">
+                    <span className="text-zinc-400">Onboarding Mode</span>
+                    <span className="text-white">1-Click Auto-Connect</span>
                   </div>
                   <div className="flex items-center justify-between rounded-lg bg-[#040706] px-3.5 py-2.5">
                     <span className="text-zinc-400">Private Key Custody</span>
                     <span className="text-white">Client Device Only</span>
                   </div>
                   <div className="flex items-center justify-between rounded-lg bg-[#040706] px-3.5 py-2.5">
-                    <span className="text-zinc-400">Control Plane API</span>
-                    <span className="text-amber-300">FastAPI (Pending Phase 2/4)</span>
+                    <span className="text-zinc-400">Access Tiers</span>
+                    <span className="text-emerald-300">Free · Paid Pro · Admin</span>
                   </div>
                   <div className="flex items-center justify-between rounded-lg bg-[#040706] px-3.5 py-2.5">
-                    <span className="text-zinc-400">Exit Nodes Deployed</span>
-                    <span className="text-amber-300">0 / 5 (Pending Phase 3)</span>
-                  </div>
-                  <div className="flex items-center justify-between rounded-lg bg-[#040706] px-3.5 py-2.5">
-                    <span className="text-zinc-400">Target Platforms</span>
-                    <span className="text-emerald-300">Linux · Windows · Android</span>
+                    <span className="text-zinc-400">Supported Platforms</span>
+                    <span className="text-emerald-300">Win · macOS · Linux · Android</span>
                   </div>
                 </div>
 
                 <p className="mt-4 text-xs leading-relaxed text-zinc-400">
-                  Honest Engineering Guarantee: Tunnel controls activate strictly after real
-                  FastAPI &amp; Ubuntu WireGuard integration—never simulated.
+                  Honest Engineering Guarantee: Exit nodes report real heartbeats from live hosts
+                  and WireGuard / Xray engines—never simulated connections.
                 </p>
               </div>
             </div>
