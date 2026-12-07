@@ -1,4 +1,4 @@
-﻿# SILENT VPN — One-Command Local Verification Script
+# SILENT VPN — One-Command Local Verification Script
 # Runs backend pytest, security/agent tests, frontend build, and frontend Vitest.
 
 $ErrorActionPreference = "Stop"

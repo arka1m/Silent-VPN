@@ -585,3 +585,17 @@ def test_download_client_archives_for_all_platforms():
         with zipfile.ZipFile(io.BytesIO(res.content), "r") as zf:
             names = zf.namelist()
             assert marker_file in names, f"{marker_file} missing from {plat} archive: {names}"
+
+    clean_aliases = {
+        "silent-vpn-windows.zip": "silent-vpn-windows/Run-SilentVPN-Client.bat",
+        "silent-vpn-mac.zip": "silent-vpn-macos/Run-SilentVPN-macOS.command",
+        "silent-vpn-linux.zip": "silent-vpn-linux/run_silent_vpn_linux.sh",
+        "silent-vpn-android.zip": "silent-vpn-android/ANDROID_SETUP.md",
+        "silent-vpn-all.zip": "silent-vpn-client/silent_vpn_daemon.py",
+    }
+    for alias, marker_file in clean_aliases.items():
+        res = client.get(f"/api/v1/downloads/{alias}")
+        assert res.status_code == 200
+        assert res.headers["content-type"] == "application/zip"
+        with zipfile.ZipFile(io.BytesIO(res.content), "r") as zf:
+            assert marker_file in zf.namelist()

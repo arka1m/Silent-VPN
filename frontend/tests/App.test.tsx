@@ -95,27 +95,27 @@ describe('SILENT VPN Frontend', () => {
     }
   });
 
-  it('exposes Windows, macOS, Linux, Android, and universal client downloads on /download', () => {
+  it('exposes clean Windows, macOS, Linux, Android, and universal client downloads on /download', () => {
     renderAtRoute('/download');
     expect(screen.getByRole('link', { name: /Download for Windows/i })).toHaveAttribute(
       'href',
-      expect.stringContaining('/downloads/client?platform=windows')
+      expect.stringContaining('/downloads/silent-vpn-windows.zip')
     );
     expect(screen.getByRole('link', { name: /Download for macOS/i })).toHaveAttribute(
       'href',
-      expect.stringContaining('/downloads/client?platform=macos')
+      expect.stringContaining('/downloads/silent-vpn-mac.zip')
     );
     expect(screen.getByRole('link', { name: /Download for Linux/i })).toHaveAttribute(
       'href',
-      expect.stringContaining('/downloads/client?platform=linux')
+      expect.stringContaining('/downloads/silent-vpn-linux.zip')
     );
-    expect(screen.getByRole('link', { name: /Download Android Setup Guide/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Download Android Guide/i })).toHaveAttribute(
       'href',
-      expect.stringContaining('/downloads/client?platform=android')
+      expect.stringContaining('/downloads/silent-vpn-android.zip')
     );
     expect(screen.getByRole('link', { name: /All Platforms Bundle/i })).toHaveAttribute(
       'href',
-      expect.stringContaining('/downloads/client?platform=all')
+      expect.stringContaining('/downloads/silent-vpn-all.zip')
     );
   });
 });

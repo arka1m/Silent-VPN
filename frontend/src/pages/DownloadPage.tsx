@@ -4,6 +4,7 @@ import {
   Apple,
   ArrowRight,
   Download,
+  Globe,
   KeyRound,
   Laptop,
   ShieldCheck,
@@ -12,7 +13,6 @@ import {
   Zap,
 } from 'lucide-react';
 import { StatusBadge } from '../components/StatusBadge';
-import { API_BASE_URL } from '../services/apiClient';
 
 interface PlatformCard {
   id: 'windows' | 'macos' | 'linux' | 'android';
@@ -28,19 +28,23 @@ interface PlatformCard {
   secondaryLabel?: string;
 }
 
+const BASE_PREFIX = import.meta.env.BASE_URL.endsWith('/')
+  ? import.meta.env.BASE_URL
+  : `${import.meta.env.BASE_URL}/`;
+
 const PLATFORMS: PlatformCard[] = [
   {
     id: 'windows',
     name: 'Windows',
-    subtitle: 'Windows 10 & Windows 11 (x64)',
+    subtitle: 'Windows 10 & Windows 11 (64-bit)',
     filename: 'silent-vpn-windows.zip',
     badgeLabel: 'Instant ZIP · One-Click',
     badgeTone: 'online',
     icon: Laptop,
-    ctaLabel: 'Download for Windows (.zip)',
+    ctaLabel: 'Download for Windows',
     highlights: [
       'Includes silent_vpn_daemon.py + Run-SilentVPN-Client.bat',
-      'One-click Xray-core download into ~/.silentvpn/bin/',
+      'One-click Xray-core download into your user folder',
       'Supports VLESS+REALITY, Shadowsocks-2022 & WireGuard',
     ],
   },
@@ -48,15 +52,15 @@ const PLATFORMS: PlatformCard[] = [
     id: 'macos',
     name: 'macOS',
     subtitle: 'Apple Silicon (M1–M4) & Intel Macs',
-    filename: 'silent-vpn-macos.zip',
+    filename: 'silent-vpn-mac.zip',
     badgeLabel: 'Universal macOS (.zip)',
     badgeTone: 'online',
     icon: Apple,
-    ctaLabel: 'Download for macOS (.zip)',
+    ctaLabel: 'Download for macOS',
     highlights: [
       'Includes double-clickable Run-SilentVPN-macOS.command',
-      'Auto-installs native Xray-macos-arm64-v8a or Intel binary',
-      'Local SOCKS5/HTTP proxy + Curve25519 key ownership',
+      'Auto-installs native Xray binary for Apple Silicon & Intel',
+      'Local SOCKS5/HTTP proxy + private Curve25519 key ownership',
     ],
   },
   {
@@ -67,29 +71,29 @@ const PLATFORMS: PlatformCard[] = [
     badgeLabel: 'Desktop + CLI Ready',
     badgeTone: 'online',
     icon: Terminal,
-    ctaLabel: 'Download for Linux (.zip)',
+    ctaLabel: 'Download for Linux',
     highlights: [
       'Includes executable run_silent_vpn_linux.sh + CLI client',
       'Native WireGuard (wg-quick), Xray-core & Shadowsocks-2022',
-      'Systemd/headless friendly via silent_vpn_cli.py',
+      'Headless and systemd-friendly via silent_vpn_cli.py',
     ],
   },
   {
     id: 'android',
     name: 'Android',
     subtitle: 'Import into v2rayNG, NekoBox or WireGuard Android',
-    filename: 'silent-vpn-android-setup.zip',
+    filename: 'silent-vpn-android.zip',
     badgeLabel: 'APK Build Pending (Phase 6)',
     badgeTone: 'planned',
     icon: Smartphone,
-    ctaLabel: 'Download Android Setup Guide (.zip)',
+    ctaLabel: 'Download Android Guide',
     highlights: [
       'Real share URIs (vless:// & ss://) generated in Devices & Keys',
       'Native WireGuard .conf download with zero server key custody',
       'Signed Android .apk native app scheduled for Phase 6',
     ],
     secondaryTo: '/dashboard/devices',
-    secondaryLabel: 'Generate Android Key / URI →',
+    secondaryLabel: 'Export Android Config / URI →',
   },
 ];
 
@@ -106,20 +110,20 @@ export const DownloadPage: React.FC = () => {
             Download <span className="text-[#00ff88]">SILENT VPN</span>
           </h1>
           <p className="mt-4 text-lg leading-relaxed text-zinc-300">
-            Download the client for Windows, macOS, Linux, or Android setup, sign in with a free or
-            Pro account, and click <strong className="text-white">Connect</strong> once—server
-            selection and local Curve25519 key generation happen automatically.
+            Get the SILENT VPN client for Windows, macOS, Linux, or Android setup. Sign in with a
+            free or Pro account and click <strong className="text-white">Connect</strong> once—server
+            routing and Curve25519 key generation happen automatically.
           </p>
         </div>
 
         <div className="flex flex-wrap gap-3">
           <a
-            href={`${API_BASE_URL}/downloads/client?platform=all`}
-            download="silent-vpn-client.zip"
+            href={`${BASE_PREFIX}downloads/silent-vpn-all.zip`}
+            download="silent-vpn-all.zip"
             className="glow-neon inline-flex items-center gap-2 rounded-xl bg-[#00ff88] px-5 py-3 text-sm font-bold text-[#040706] transition hover:bg-emerald-300"
           >
             <Download className="h-4 w-4" />
-            All Platforms Bundle (.zip)
+            All Platforms Bundle
           </a>
           <Link
             to="/register"
@@ -135,7 +139,7 @@ export const DownloadPage: React.FC = () => {
       <div className="mt-10 grid gap-6 md:grid-cols-2">
         {PLATFORMS.map((p) => {
           const Icon = p.icon;
-          const downloadHref = `${API_BASE_URL}/downloads/client?platform=${p.id}`;
+          const downloadHref = `${BASE_PREFIX}downloads/${p.filename}`;
           return (
             <div
               key={p.id}
@@ -200,18 +204,18 @@ export const DownloadPage: React.FC = () => {
             {[
               {
                 step: '01',
-                title: 'Run Local Client',
-                desc: 'Extract the ZIP for your OS and start the launcher script. It runs locally on 127.0.0.1:41990.',
+                title: 'Run the Client',
+                desc: 'Extract the ZIP for your OS and launch it. It runs quietly in the background for your browser.',
               },
               {
                 step: '02',
                 title: 'Sign In (Free or Pro)',
-                desc: 'Create a free account in seconds. No manual server IP or key forms required.',
+                desc: 'Create a free account in seconds. No manual server IPs or key forms required.',
               },
               {
                 step: '03',
                 title: 'Click Connect Once',
-                desc: 'Dashboard generates a Curve25519 key locally, selects your fastest allowed server, and connects.',
+                desc: 'Dashboard generates a Curve25519 key locally, picks your fastest allowed server, and connects.',
               },
             ].map((item) => (
               <div key={item.step} className="rounded-xl border border-emerald-500/15 bg-[#040706] p-4">
@@ -243,17 +247,26 @@ export const DownloadPage: React.FC = () => {
               Admin Console by the site owner—full Admin Console + Pro tier unlocked automatically.
             </li>
           </ul>
-          <div className="mt-4 flex flex-wrap gap-3 text-xs font-semibold">
+          <div className="mt-4 flex flex-wrap gap-4 text-xs font-semibold">
             <Link to="/pricing" className="text-[#00ff88] hover:underline">
               Compare Free vs. Pro →
             </Link>
+            <a
+              href="https://arka1m.github.io/Silent-VPN/"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-zinc-300 hover:text-white hover:underline"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              Official Site
+            </a>
             <a
               href="https://github.com/arka1m/Silent-VPN"
               target="_blank"
               rel="noreferrer"
               className="text-zinc-300 hover:text-white hover:underline"
             >
-              Inspect Source on GitHub →
+              GitHub Repository →
             </a>
           </div>
         </div>

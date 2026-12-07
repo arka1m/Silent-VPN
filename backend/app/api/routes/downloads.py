@@ -9,6 +9,15 @@ router = APIRouter(prefix="/downloads", tags=["downloads"])
 
 PlatformName = Literal["windows", "macos", "linux", "android", "all"]
 
+CLEAN_FILENAME_MAP: dict[str, PlatformName] = {
+    "windows": "windows",
+    "mac": "macos",
+    "macos": "macos",
+    "linux": "linux",
+    "android": "android",
+    "all": "all",
+}
+
 WINDOWS_LAUNCHER = """@echo off
 title SILENT VPN Client Engine
 cd /d "%~dp0"
@@ -78,7 +87,7 @@ DESKTOP_README = """# SILENT VPN Client Bundle (Windows, macOS & Linux)
    - **macOS**: Double-click `Run-SilentVPN-macOS.command` (or run `chmod +x Run-SilentVPN-macOS.command && ./Run-SilentVPN-macOS.command`)
    - **Linux**: Run `chmod +x run_silent_vpn_linux.sh && ./run_silent_vpn_linux.sh`
 2. Wait until you see `Uvicorn running on http://127.0.0.1:41990`.
-3. Open the **SILENT VPN Website** in your browser and sign in.
+3. Open the **SILENT VPN Website** (`https://arka1m.github.io/Silent-VPN` or your hosted dashboard) and sign in.
 4. Go to **Dashboard** -> If prompted once, click **Install Xray Engine (One-Click)** -> Click **Connect**!
    - Free accounts automatically pick the fastest Free server and generate a local Curve25519 key in `~/.silentvpn/keys/`.
    - Pro & Admin accounts unlock Premium regions (`Germany`, `United States`, `United Kingdom`), dual-layer `wireguard-over-tls443`, and up to 10/25 devices.
@@ -143,37 +152,39 @@ def _write_desktop_or_text(
     _write_zip_text(zf, arcname, content, executable=executable)
 
 
-@router.get("/client")
-def download_desktop_client(
-    platform: PlatformName = Query(default="all"),
-) -> StreamingResponse:
-    """
-    Packages SILENT VPN client bundles dynamically for Windows, macOS, Linux, Android, or All-in-One.
-    """
+def build_client_zip_bytes(
+    platform: PlatformName,
+    desktop_dir: Path | None = None,
+) -> tuple[bytes, str]:
+    """Builds an in-memory ZIP archive for the requested OS platform (or all)."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         if platform == "android":
             _write_zip_text(zf, "silent-vpn-android/ANDROID_SETUP.md", ANDROID_GUIDE)
-            filename = "silent-vpn-android-setup.zip"
+            filename = "silent-vpn-android.zip"
         else:
-            desktop_dir = _resolve_desktop_dir()
+            src_dir = desktop_dir or _resolve_desktop_dir()
             prefix = f"silent-vpn-{platform}" if platform != "all" else "silent-vpn-client"
             for rel_name in ("silent_vpn_daemon.py", "silent_vpn_cli.py", "requirements.txt"):
-                src = desktop_dir / rel_name
+                src = src_dir / rel_name
                 if src.is_file():
                     zf.write(src, arcname=f"{prefix}/{rel_name}")
 
-            _write_desktop_or_text(zf, desktop_dir, "README.md", f"{prefix}/README.md", DESKTOP_README)
+            _write_desktop_or_text(zf, src_dir, "README.md", f"{prefix}/README.md", DESKTOP_README)
             _write_zip_text(zf, f"{prefix}/ANDROID_SETUP.md", ANDROID_GUIDE)
 
             if platform in ("windows", "all"):
                 _write_desktop_or_text(
-                    zf, desktop_dir, "Run-SilentVPN-Client.bat", f"{prefix}/Run-SilentVPN-Client.bat", WINDOWS_LAUNCHER
+                    zf,
+                    src_dir,
+                    "Run-SilentVPN-Client.bat",
+                    f"{prefix}/Run-SilentVPN-Client.bat",
+                    WINDOWS_LAUNCHER,
                 )
             if platform in ("macos", "all"):
                 _write_desktop_or_text(
                     zf,
-                    desktop_dir,
+                    src_dir,
                     "Run-SilentVPN-macOS.command",
                     f"{prefix}/Run-SilentVPN-macOS.command",
                     MACOS_LAUNCHER,
@@ -182,7 +193,7 @@ def download_desktop_client(
             if platform in ("linux", "all"):
                 _write_desktop_or_text(
                     zf,
-                    desktop_dir,
+                    src_dir,
                     "run_silent_vpn_linux.sh",
                     f"{prefix}/run_silent_vpn_linux.sh",
                     LINUX_LAUNCHER,
@@ -190,15 +201,42 @@ def download_desktop_client(
                 )
 
             filename = (
-                "silent-vpn-client.zip" if platform == "all" else f"silent-vpn-{platform}.zip"
+                "silent-vpn-all.zip"
+                if platform == "all"
+                else ("silent-vpn-mac.zip" if platform == "macos" else f"silent-vpn-{platform}.zip")
             )
 
-    buf.seek(0)
+    return buf.getvalue(), filename
+
+
+def _stream_zip(payload: bytes, filename: str) -> StreamingResponse:
     return StreamingResponse(
-        buf,
+        io.BytesIO(payload),
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
             "Cache-Control": "no-store",
         },
     )
+
+
+@router.get("/client")
+def download_desktop_client(
+    platform: PlatformName = Query(default="all"),
+) -> StreamingResponse:
+    """Packages SILENT VPN client bundles dynamically for Windows, macOS, Linux, Android, or All."""
+    payload, filename = build_client_zip_bytes(platform)
+    return _stream_zip(payload, filename)
+
+
+@router.get("/silent-vpn-{os_slug}.zip")
+def download_desktop_client_clean_url(os_slug: str) -> StreamingResponse:
+    """Clean human-readable download route (e.g. /downloads/silent-vpn-windows.zip, /downloads/silent-vpn-mac.zip)."""
+    platform = CLEAN_FILENAME_MAP.get(os_slug.lower())
+    if platform is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Unsupported SILENT VPN download package.",
+        )
+    payload, filename = build_client_zip_bytes(platform)
+    return _stream_zip(payload, filename)
