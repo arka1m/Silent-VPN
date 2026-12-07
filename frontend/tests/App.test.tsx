@@ -19,11 +19,13 @@ afterEach(() => {
 });
 
 describe('SILENT VPN Frontend', () => {
-  it('renders the home page with SILENT VPN branding, tagline, and custom logo', () => {
+  it('renders the home page with SILENT VPN branding, tagline, custom logo, and hero artwork', () => {
     renderAtRoute('/');
     expect(screen.getByRole('heading', { name: /Stay Private/i })).toBeInTheDocument();
     expect(screen.getAllByLabelText('SILENT VPN Shield Logo').length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Stay Private\. Stay Silent\./i).length).toBeGreaterThan(0);
+    expect(screen.getByAltText(/cryptographic obsidian shield/i)).toBeInTheDocument();
+    expect(screen.getByAltText(/Encrypted multi-device mesh/i)).toBeInTheDocument();
   });
 
   it('shows all 5 planned launch locations strictly as Planned (not active)', () => {

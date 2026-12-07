@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   Cpu,
+  Download,
   Globe,
   KeyRound,
   Lock,
@@ -14,6 +15,10 @@ import {
 import { CORE_FEATURES, PLANNED_SERVER_LOCATIONS } from '../data/vpnCatalog';
 import { StatusBadge } from '../components/StatusBadge';
 import { WorldMap } from '../components/WorldMap';
+
+const BASE_PREFIX = import.meta.env.BASE_URL.endsWith('/')
+  ? import.meta.env.BASE_URL
+  : `${import.meta.env.BASE_URL}/`;
 
 export const HomePage: React.FC = () => {
   return (
@@ -79,18 +84,26 @@ export const HomePage: React.FC = () => {
               </div>
             </div>
 
-            {/* Technical Architecture Preview Card */}
+            {/* Hero Visual Showcase Card */}
             <div className="lg:col-span-5">
-              <div className="glow-card rounded-2xl border border-emerald-500/25 bg-[#08120e]/95 p-6">
-                <div className="mb-4 flex items-center justify-between border-b border-emerald-500/15 pb-3">
-                  <div className="flex items-center gap-2 font-mono text-xs text-[#00ff88]">
-                    <Terminal className="h-4 w-4" />
-                    <span>SILENT-VPN // PLATFORM ARCHITECTURE</span>
+              <div className="glow-card overflow-hidden rounded-2xl border border-emerald-500/30 bg-[#08120e]/95">
+                <div className="relative aspect-[16/9] w-full overflow-hidden border-b border-emerald-500/20 bg-[#040706]">
+                  <img
+                    src={`${BASE_PREFIX}images/silent-vpn-hero.jpg`}
+                    alt="SILENT VPN cryptographic obsidian shield and encrypted global optical fiber network"
+                    className="h-full w-full object-cover"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#08120e] via-transparent to-transparent" />
+                  <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[#00ff88]">
+                      <Terminal className="h-3.5 w-3.5" />
+                      SILENT-VPN // ZERO-CUSTODY SHIELD
+                    </span>
+                    <StatusBadge tone="online" label="Control Plane Ready" />
                   </div>
-                  <StatusBadge tone="online" label="Control Plane Ready" />
                 </div>
 
-                <div className="space-y-3 font-mono text-xs">
+                <div className="space-y-2.5 p-5 font-mono text-xs">
                   <div className="flex items-center justify-between rounded-lg bg-[#040706] px-3.5 py-2.5">
                     <span className="text-zinc-400">Stealth Transports</span>
                     <span className="text-[#00ff88]">REALITY · SS2022 · WG</span>
@@ -104,19 +117,10 @@ export const HomePage: React.FC = () => {
                     <span className="text-white">Client Device Only</span>
                   </div>
                   <div className="flex items-center justify-between rounded-lg bg-[#040706] px-3.5 py-2.5">
-                    <span className="text-zinc-400">Access Tiers</span>
-                    <span className="text-emerald-300">Free · Paid Pro · Admin</span>
-                  </div>
-                  <div className="flex items-center justify-between rounded-lg bg-[#040706] px-3.5 py-2.5">
                     <span className="text-zinc-400">Supported Platforms</span>
                     <span className="text-emerald-300">Win · macOS · Linux · Android</span>
                   </div>
                 </div>
-
-                <p className="mt-4 text-xs leading-relaxed text-zinc-400">
-                  Honest Engineering Guarantee: Exit nodes report real heartbeats from live hosts
-                  and WireGuard / Xray engines—never simulated connections.
-                </p>
               </div>
             </div>
           </div>
@@ -176,6 +180,59 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
+      {/* Cross-Platform Client Showcase */}
+      <section className="mx-auto max-w-7xl px-4 pb-16 sm:px-6 lg:px-8">
+        <div className="glow-card grid items-center gap-8 overflow-hidden rounded-3xl border border-emerald-500/20 bg-[#08120e] p-6 sm:p-8 lg:grid-cols-12">
+          <div className="overflow-hidden rounded-2xl border border-emerald-500/20 bg-[#040706] lg:col-span-6">
+            <img
+              src={`${BASE_PREFIX}images/silent-vpn-mesh.jpg`}
+              alt="Encrypted multi-device mesh connecting desktop, laptop, and Android endpoints"
+              className="h-full w-full object-cover"
+            />
+          </div>
+          <div className="space-y-5 lg:col-span-6">
+            <p className="font-mono text-xs uppercase tracking-widest text-[#00ff88]">
+              Zero-Config Cross-Platform Clients
+            </p>
+            <h2 className="text-3xl font-bold tracking-tight text-white">
+              Download Once. Connect Across Every OS.
+            </h2>
+            <p className="text-sm leading-relaxed text-zinc-300">
+              Start free in seconds—download the lightweight SILENT VPN client for Windows, macOS,
+              Linux, or Android setup, sign in, and click <strong className="text-white">Connect</strong>{' '}
+              once. Server selection and Curve25519 key generation happen automatically.
+            </p>
+            <div className="flex flex-wrap gap-2.5 pt-1">
+              {[
+                { label: 'Windows (.zip)', file: 'silent-vpn-windows.zip' },
+                { label: 'macOS (.zip)', file: 'silent-vpn-mac.zip' },
+                { label: 'Linux (.zip)', file: 'silent-vpn-linux.zip' },
+                { label: 'Android Guide', file: 'silent-vpn-android.zip' },
+              ].map((item) => (
+                <a
+                  key={item.file}
+                  href={`${BASE_PREFIX}downloads/${item.file}`}
+                  download={item.file}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-[#040706] px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:border-[#00ff88] hover:text-[#00ff88]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {item.label}
+                </a>
+              ))}
+            </div>
+            <div>
+              <Link
+                to="/download"
+                className="inline-flex items-center gap-2 text-sm font-bold text-[#00ff88] hover:underline"
+              >
+                Open Full Download Center
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Planned Footprint Map */}
       <section className="mx-auto max-w-7xl px-4 pb-16 sm:px-6 lg:px-8">
         <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
@@ -208,7 +265,7 @@ export const HomePage: React.FC = () => {
               Start private with SILENT Free, or scale across 10 devices with Pro.
             </h2>
             <p className="mt-1 text-sm text-zinc-400">
-              Transparent tier limits. Payment gateways stay inactive until Phase 11 credentials are approved.
+              Instant Free access with automatic key setup, Pro upgrades for global regions, and full Admin entitlements.
             </p>
           </div>
           <div className="flex flex-wrap gap-3">

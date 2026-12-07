@@ -12,6 +12,10 @@ const CATEGORIES: Array<'All' | FeatureSpec['category']> = [
   'Clients',
 ];
 
+const BASE_PREFIX = import.meta.env.BASE_URL.endsWith('/')
+  ? import.meta.env.BASE_URL
+  : `${import.meta.env.BASE_URL}/`;
+
 export const FeaturesPage: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<'All' | FeatureSpec['category']>('All');
 
@@ -22,17 +26,28 @@ export const FeaturesPage: React.FC = () => {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
-      <div className="max-w-3xl">
-        <p className="font-mono text-xs uppercase tracking-widest text-[#00ff88]">
-          Technical Capabilities
-        </p>
-        <h1 className="mt-2 text-4xl font-extrabold tracking-tight text-white">
-          Security Features &amp; Protocol Architecture
-        </h1>
-        <p className="mt-3 text-base text-zinc-300">
-          Every feature below maps directly to a concrete Linux, WireGuard, FastAPI, or native OS
-          implementation phase—no vaporware or fake UI switches.
-        </p>
+      <div className="grid items-center gap-8 lg:grid-cols-12">
+        <div className="lg:col-span-7">
+          <p className="font-mono text-xs uppercase tracking-widest text-[#00ff88]">
+            Technical Capabilities
+          </p>
+          <h1 className="mt-2 text-4xl font-extrabold tracking-tight text-white">
+            Security Features &amp; Protocol Architecture
+          </h1>
+          <p className="mt-3 text-base text-zinc-300">
+            Cryptographic defense modules spanning VLESS + REALITY anti-DPI stealth, WireGuard
+            tunneling, and zero-custody device key isolation—zero vaporware or simulated switches.
+          </p>
+        </div>
+        <div className="lg:col-span-5">
+          <div className="glow-card overflow-hidden rounded-2xl border border-emerald-500/25 bg-[#08120e]">
+            <img
+              src={`${BASE_PREFIX}images/silent-vpn-hero.jpg`}
+              alt="SILENT VPN cryptographic security shield"
+              className="aspect-[16/9] w-full object-cover"
+            />
+          </div>
+        </div>
       </div>
 
       {/* Category Filter */}

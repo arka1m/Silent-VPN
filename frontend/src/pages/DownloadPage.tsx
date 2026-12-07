@@ -101,8 +101,8 @@ export const DownloadPage: React.FC = () => {
   return (
     <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
       {/* Header */}
-      <div className="flex flex-col justify-between gap-6 border-b border-emerald-500/15 pb-10 lg:flex-row lg:items-end">
-        <div className="max-w-3xl">
+      <div className="grid items-center gap-8 border-b border-emerald-500/15 pb-10 lg:grid-cols-12">
+        <div className="lg:col-span-7">
           <div className="mb-3">
             <StatusBadge tone="online" label="Cross-Platform Client Distribution" pulse />
           </div>
@@ -114,24 +114,33 @@ export const DownloadPage: React.FC = () => {
             free or Pro account and click <strong className="text-white">Connect</strong> once—server
             routing and Curve25519 key generation happen automatically.
           </p>
+          <div className="mt-6 flex flex-wrap gap-3">
+            <a
+              href={`${BASE_PREFIX}downloads/silent-vpn-all.zip`}
+              download="silent-vpn-all.zip"
+              className="glow-neon inline-flex items-center gap-2 rounded-xl bg-[#00ff88] px-5 py-3 text-sm font-bold text-[#040706] transition hover:bg-emerald-300"
+            >
+              <Download className="h-4 w-4" />
+              All Platforms Bundle
+            </a>
+            <Link
+              to="/register"
+              className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-[#08120e] px-5 py-3 text-sm font-semibold text-white hover:border-[#00ff88]"
+            >
+              Create Free Account
+              <ArrowRight className="h-4 w-4" />
+            </Link>
+          </div>
         </div>
 
-        <div className="flex flex-wrap gap-3">
-          <a
-            href={`${BASE_PREFIX}downloads/silent-vpn-all.zip`}
-            download="silent-vpn-all.zip"
-            className="glow-neon inline-flex items-center gap-2 rounded-xl bg-[#00ff88] px-5 py-3 text-sm font-bold text-[#040706] transition hover:bg-emerald-300"
-          >
-            <Download className="h-4 w-4" />
-            All Platforms Bundle
-          </a>
-          <Link
-            to="/register"
-            className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-[#08120e] px-5 py-3 text-sm font-semibold text-white hover:border-[#00ff88]"
-          >
-            Create Free Account
-            <ArrowRight className="h-4 w-4" />
-          </Link>
+        <div className="lg:col-span-5">
+          <div className="glow-card overflow-hidden rounded-2xl border border-emerald-500/25 bg-[#08120e]">
+            <img
+              src={`${BASE_PREFIX}images/silent-vpn-mesh.jpg`}
+              alt="SILENT VPN multi-platform encrypted tunnel showcase"
+              className="aspect-[16/9] w-full object-cover"
+            />
+          </div>
         </div>
       </div>
 

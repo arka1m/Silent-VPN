@@ -17,8 +17,8 @@ export const PricingPage: React.FC = () => {
           Simple, Transparent Privacy Plans
         </h1>
         <p className="mx-auto mt-3 max-w-2xl text-sm text-zinc-300">
-          Choose the tier that matches your device count and regional routing needs. Payment
-          processing stays disabled until Phase 11 backend integration and approval.
+          Start free with 1-Click Auto-Connect and automatic Free-tier server routing, or upgrade to
+          Pro for Premium regions, dual-layer TCP-443 stealth, and up to 10 devices.
         </p>
 
         {/* Billing Cycle Switch */}
