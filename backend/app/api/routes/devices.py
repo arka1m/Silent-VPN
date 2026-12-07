@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, record_audit_log
-from app.api.routes.users import PLAN_MAX_DEVICES
+from app.api.routes.users import effective_max_devices, effective_plan_tier
 from app.core.database import get_db
 from app.models.entities import Device, User, VpnServer
 from app.schemas.api import (
@@ -48,21 +48,28 @@ def register_device(
         )
         or 0
     )
-    max_allowed = PLAN_MAX_DEVICES.get(current_user.plan_tier, 1)
+    effective_tier = effective_plan_tier(current_user)
+    max_allowed = effective_max_devices(current_user)
     if active_count >= max_allowed:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Device limit reached ({max_allowed} device(s) on {current_user.plan_tier} plan).",
+            detail=f"Device limit reached ({max_allowed} device(s) on {effective_tier} plan).",
         )
 
     server = db.get(VpnServer, payload.server_id)
     if server is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target VPN server not found.")
 
-    if current_user.plan_tier == "free" and server.tier != "free":
+    if effective_tier == "free" and server.tier != "free":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Free plan is restricted to free-tier server regions.",
+            detail="Pro subscription required for premium server locations.",
+        )
+
+    if effective_tier == "free" and payload.transport_mode == "wireguard-over-tls443":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Pro subscription required for dual-layer WireGuard-over-TCP443.",
         )
 
     duplicate_key = db.scalar(select(Device).where(Device.public_key == payload.public_key))

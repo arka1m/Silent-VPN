@@ -45,7 +45,8 @@ function formatDuration(seconds: number): string {
 }
 
 export const DashboardPage: React.FC = () => {
-  const { accessToken, isAuthenticated } = useAuth();
+  const { user, accessToken, isAuthenticated } = useAuth();
+  const hasProAccess = Boolean(user && (user.role === 'admin' || user.plan_tier === 'premium'));
   const [servers, setServers] = useState<ServerLocation[]>(PLANNED_SERVER_LOCATIONS);
   const [selectedNode, setSelectedNode] = useState<ServerLocation>(PLANNED_SERVER_LOCATIONS[0]);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
@@ -262,7 +263,9 @@ export const DashboardPage: React.FC = () => {
               >
                 <option value="vless-reality">VLESS + REALITY (TCP 443 · TLS Fragment)</option>
                 <option value="shadowsocks-2022">Shadowsocks-2022 (2022-blake3-aes-256-gcm)</option>
-                <option value="wireguard-over-tls443">WireGuard over TCP 443 REALITY</option>
+                <option value="wireguard-over-tls443" disabled={!hasProAccess}>
+                  WireGuard over TCP 443 REALITY{!hasProAccess ? ' (Pro Required)' : ''}
+                </option>
                 <option value="wireguard">WireGuard Native (UDP 51820)</option>
               </select>
             </div>

@@ -54,7 +54,8 @@ const TRANSPORT_OPTIONS: Array<{ value: TransportMode; label: string; hint: stri
 ];
 
 export const DevicesPage: React.FC = () => {
-  const { accessToken, isAuthenticated } = useAuth();
+  const { user, accessToken, isAuthenticated } = useAuth();
+  const hasProAccess = Boolean(user && (user.role === 'admin' || user.plan_tier === 'premium'));
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [servers, setServers] = useState<ServerLocation[]>(PLANNED_SERVER_LOCATIONS);
   const [deviceName, setDeviceName] = useState('');
@@ -241,22 +242,30 @@ export const DevicesPage: React.FC = () => {
                   onChange={(e) => setServerId(e.target.value)}
                   className="rounded-xl border border-emerald-500/25 bg-[#040706] px-3.5 py-2.5 text-sm text-white focus:border-[#00ff88] focus:outline-none"
                 >
-                  {servers.map((srv) => (
-                    <option key={srv.id} value={srv.id}>
-                      {srv.country} ({srv.tier.toUpperCase()})
-                    </option>
-                  ))}
+                  {servers.map((srv) => {
+                    const locked = srv.tier === 'premium' && !hasProAccess;
+                    return (
+                      <option key={srv.id} value={srv.id} disabled={locked}>
+                        {srv.country} ({srv.tier.toUpperCase()}
+                        {locked ? ' · Pro Required' : ''})
+                      </option>
+                    );
+                  })}
                 </select>
                 <select
                   value={transportMode}
                   onChange={(e) => setTransportMode(e.target.value as TransportMode)}
                   className="rounded-xl border border-emerald-500/25 bg-[#040706] px-3.5 py-2.5 text-sm text-white focus:border-[#00ff88] focus:outline-none"
                 >
-                  {TRANSPORT_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
+                  {TRANSPORT_OPTIONS.map((opt) => {
+                    const locked = opt.value === 'wireguard-over-tls443' && !hasProAccess;
+                    return (
+                      <option key={opt.value} value={opt.value} disabled={locked}>
+                        {opt.label}
+                        {locked ? ' (Pro Required)' : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 

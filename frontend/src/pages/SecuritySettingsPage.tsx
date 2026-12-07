@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Info, ShieldAlert } from 'lucide-react';
+import { Info, Lock, ShieldAlert } from 'lucide-react';
 import { DashboardLayout } from '../components/DashboardLayout';
 import { StatusBadge } from '../components/StatusBadge';
+import { useAuth } from '../context/AuthContext';
 
 interface PolicyToggle {
   id: string;
@@ -56,6 +57,8 @@ const POLICIES: PolicyToggle[] = [
 ];
 
 export const SecuritySettingsPage: React.FC = () => {
+  const { user } = useAuth();
+  const hasProAccess = Boolean(user && (user.role === 'admin' || user.plan_tier === 'premium'));
   const [draftPrefs, setDraftPrefs] = useState<Record<string, boolean>>(
     Object.fromEntries(POLICIES.map((p) => [p.id, p.defaultDraft]))
   );
@@ -76,7 +79,8 @@ export const SecuritySettingsPage: React.FC = () => {
 
       <div className="space-y-4">
         {POLICIES.map((policy) => {
-          const enabled = draftPrefs[policy.id];
+          const isProLocked = policy.id === 'split-tunnel' && !hasProAccess;
+          const enabled = !isProLocked && draftPrefs[policy.id];
           return (
             <div
               key={policy.id}
@@ -92,21 +96,28 @@ export const SecuritySettingsPage: React.FC = () => {
                 <p className="font-mono text-xs text-zinc-500">Mechanism: {policy.mechanism}</p>
               </div>
 
-              <button
-                type="button"
-                role="switch"
-                aria-checked={enabled}
-                onClick={() =>
-                  setDraftPrefs((prev) => ({ ...prev, [policy.id]: !prev[policy.id] }))
-                }
-                className={`shrink-0 rounded-xl border px-4 py-2 font-mono text-xs font-semibold transition ${
-                  enabled
-                    ? 'border-[#00ff88]/50 bg-[#00ff88]/15 text-[#00ff88]'
-                    : 'border-zinc-700 bg-[#040706] text-zinc-400'
-                }`}
-              >
-                {enabled ? 'PROFILE: ENABLED' : 'PROFILE: DISABLED'}
-              </button>
+              {isProLocked ? (
+                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2 font-mono text-xs font-semibold text-amber-300">
+                  <Lock className="h-3.5 w-3.5" />
+                  PRO PLAN REQUIRED
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  onClick={() =>
+                    setDraftPrefs((prev) => ({ ...prev, [policy.id]: !prev[policy.id] }))
+                  }
+                  className={`shrink-0 rounded-xl border px-4 py-2 font-mono text-xs font-semibold transition ${
+                    enabled
+                      ? 'border-[#00ff88]/50 bg-[#00ff88]/15 text-[#00ff88]'
+                      : 'border-zinc-700 bg-[#040706] text-zinc-400'
+                  }`}
+                >
+                  {enabled ? 'PROFILE: ENABLED' : 'PROFILE: DISABLED'}
+                </button>
+              )}
             </div>
           );
         })}

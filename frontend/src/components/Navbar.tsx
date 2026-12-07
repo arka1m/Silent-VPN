@@ -69,7 +69,7 @@ export const Navbar: React.FC = () => {
                 <User className="h-3.5 w-3.5 text-[#00ff88]" />
                 <span>{user.email}</span>
                 <span className="rounded bg-[#00ff88]/15 px-1.5 py-0.5 text-[10px] uppercase text-[#00ff88]">
-                  {user.plan_tier}
+                  {user.role === 'admin' ? 'ADMIN · PRO' : user.plan_tier}
                 </span>
               </Link>
               <button

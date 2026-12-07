@@ -43,7 +43,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
           <div>
             Account:{' '}
             <span className="text-[#00ff88]">
-              {isAuthenticated && user ? `${user.email} (${user.plan_tier})` : 'Guest (Sign in to manage keys)'}
+              {isAuthenticated && user
+                ? `${user.email} (${user.role === 'admin' ? 'ADMIN · PRO' : user.plan_tier.toUpperCase()})`
+                : 'Guest (Sign in to manage keys)'}
             </span>
           </div>
           <div>

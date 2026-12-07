@@ -137,7 +137,7 @@ def test_device_key_validation_ipam_and_node_heartbeat():
     )
     assert bad_dev.status_code == 422
 
-    # Free user cannot pick premium server
+    # Free user cannot pick premium server or Pro transport
     prem_deny = client.post(
         "/api/v1/devices",
         headers=headers,
@@ -149,6 +149,19 @@ def test_device_key_validation_ipam_and_node_heartbeat():
         },
     )
     assert prem_deny.status_code == 403
+
+    pro_transport_deny = client.post(
+        "/api/v1/devices",
+        headers=headers,
+        json={
+            "device_name": "Work Laptop",
+            "platform": "linux",
+            "transport_mode": "wireguard-over-tls443",
+            "server_id": "in-bom-01",
+            "public_key": gen_wg_public_key(),
+        },
+    )
+    assert pro_transport_deny.status_code == 403
 
     # Valid device registration on free node with default vless-reality transport
     dev_res = client.post(
@@ -298,7 +311,7 @@ def test_rbac_admin_and_audit_logs():
     user_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
     assert client.get("/api/v1/admin/overview", headers=user_headers).status_code == 403
 
-    # Promote to admin directly in DB (as CLI create_admin does)
+    # Promote to admin directly in DB (even keeping plan_tier='free', admin inherits full Pro)
     db = SessionLocal()
     try:
         u = db.query(User).filter(User.email == "user@example.com").first()
@@ -312,6 +325,26 @@ def test_rbac_admin_and_audit_logs():
         json={"email": "user@example.com", "password": "SuperStrong!Password2026"},
     )
     admin_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    # Admin inherits Pro privileges automatically without paying
+    admin_sub = client.get("/api/v1/users/me/subscription", headers=admin_headers)
+    assert admin_sub.status_code == 200
+    assert admin_sub.json()["plan_tier"] == "premium"
+    assert admin_sub.json()["max_devices"] == 25
+    assert "premium" in admin_sub.json()["allowed_server_tiers"]
+
+    admin_pro_dev = client.post(
+        "/api/v1/devices",
+        headers=admin_headers,
+        json={
+            "device_name": "Admin Pro Node",
+            "platform": "linux",
+            "transport_mode": "wireguard-over-tls443",
+            "server_id": "de-fra-01",
+            "public_key": gen_wg_public_key(),
+        },
+    )
+    assert admin_pro_dev.status_code == 201
 
     overview = client.get("/api/v1/admin/overview", headers=admin_headers)
     assert overview.status_code == 200
