@@ -20,6 +20,9 @@ interface PlatformCard {
   name: string;
   subtitle: string;
   filename: string;
+  externalHref?: string;
+  guideFilename?: string;
+  guideLabel?: string;
   badgeLabel: string;
   badgeTone: 'online' | 'planned';
   icon: React.FC<{ className?: string }>;
@@ -82,16 +85,19 @@ const PLATFORMS: PlatformCard[] = [
   {
     id: 'android',
     name: 'Android',
-    subtitle: 'Instant QR Connect + v2rayNG / WireGuard + Native App',
-    filename: 'silent-vpn-android.zip',
-    badgeLabel: 'QR Connect Ready · APK Builder',
+    subtitle: 'Native Android APK + Instant QR Connect (v2rayNG / WireGuard)',
+    filename: 'silent-vpn-android.apk',
+    externalHref: 'https://github.com/arka1m/Silent-VPN/releases/download/android-latest/silent-vpn-android.apk',
+    guideFilename: 'silent-vpn-android.zip',
+    guideLabel: 'Download Android Guide',
+    badgeLabel: 'APK Live · QR Connect Ready',
     badgeTone: 'online',
     icon: Smartphone,
-    ctaLabel: 'Download Android Guide',
+    ctaLabel: 'Download Android App (.apk)',
     highlights: [
+      'Direct Android APK (silent-vpn-android.apk) with local X25519 keys',
       '1-Tap Android Quick Connect generates QR codes & vless:// / ss:// URIs',
-      'Instant import into v2rayNG, NekoBox, or official WireGuard Android',
-      'Native Kotlin Android VpnService project & CI APK builder included',
+      'Works seamlessly with native APK, v2rayNG, NekoBox & WireGuard Android',
     ],
     secondaryTo: '/dashboard/devices?quick=android',
     secondaryLabel: '1-Tap Android Connect & QR →',
@@ -150,7 +156,7 @@ export const DownloadPage: React.FC = () => {
       <div className="mt-10 grid gap-6 md:grid-cols-2">
         {PLATFORMS.map((p) => {
           const Icon = p.icon;
-          const downloadHref = `${BASE_PREFIX}downloads/${p.filename}`;
+          const downloadHref = p.externalHref ?? `${BASE_PREFIX}downloads/${p.filename}`;
           return (
             <div
               key={p.id}
@@ -197,6 +203,16 @@ export const DownloadPage: React.FC = () => {
                   >
                     {p.secondaryLabel}
                   </Link>
+                )}
+                {p.guideFilename && p.guideLabel && (
+                  <a
+                    href={`${BASE_PREFIX}downloads/${p.guideFilename}`}
+                    download={p.guideFilename}
+                    onClick={() => trackClientDownload(p.id)}
+                    className="text-xs font-medium text-zinc-400 underline-offset-4 hover:text-white hover:underline"
+                  >
+                    {p.guideLabel}
+                  </a>
                 )}
               </div>
             </div>

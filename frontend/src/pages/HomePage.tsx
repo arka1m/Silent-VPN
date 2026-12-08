@@ -205,14 +205,14 @@ export const HomePage: React.FC = () => {
             </p>
             <div className="flex flex-wrap gap-2.5 pt-1">
               {[
-                { label: 'Windows (.zip)', file: 'silent-vpn-windows.zip', platform: 'windows' as const },
-                { label: 'macOS (.zip)', file: 'silent-vpn-mac.zip', platform: 'macos' as const },
-                { label: 'Linux (.zip)', file: 'silent-vpn-linux.zip', platform: 'linux' as const },
-                { label: 'Android Guide', file: 'silent-vpn-android.zip', platform: 'android' as const },
+                { label: 'Windows (.zip)', href: `${BASE_PREFIX}downloads/silent-vpn-windows.zip`, file: 'silent-vpn-windows.zip', platform: 'windows' as const },
+                { label: 'macOS (.zip)', href: `${BASE_PREFIX}downloads/silent-vpn-mac.zip`, file: 'silent-vpn-mac.zip', platform: 'macos' as const },
+                { label: 'Linux (.zip)', href: `${BASE_PREFIX}downloads/silent-vpn-linux.zip`, file: 'silent-vpn-linux.zip', platform: 'linux' as const },
+                { label: 'Android (.apk)', href: 'https://github.com/arka1m/Silent-VPN/releases/download/android-latest/silent-vpn-android.apk', file: 'silent-vpn-android.apk', platform: 'android' as const },
               ].map((item) => (
                 <a
                   key={item.file}
-                  href={`${BASE_PREFIX}downloads/${item.file}`}
+                  href={item.href}
                   download={item.file}
                   onClick={() => trackClientDownload(item.platform)}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-[#040706] px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:border-[#00ff88] hover:text-[#00ff88]"

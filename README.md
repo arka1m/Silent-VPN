@@ -7,7 +7,7 @@
 
 - **Official Website:** https://arka1m.github.io/Silent-VPN/
 - **Download Center:** https://arka1m.github.io/Silent-VPN/download
-- **Direct Client Downloads:** [Windows](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-windows.zip) · [macOS](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-mac.zip) · [Linux](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-linux.zip) · [Android Guide](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-android.zip) · [All Platforms](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-all.zip)
+- **Direct Client Downloads:** [Windows](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-windows.zip) · [macOS](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-mac.zip) · [Linux](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-linux.zip) · [Android (.apk)](https://github.com/arka1m/Silent-VPN/releases/download/android-latest/silent-vpn-android.apk) · [Android Guide](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-android.zip) · [All Platforms](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-all.zip)
 
 ---
 

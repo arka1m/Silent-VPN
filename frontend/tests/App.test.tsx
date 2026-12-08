@@ -123,5 +123,9 @@ describe('SILENT VPN Frontend', () => {
       'href',
       '/dashboard/devices?quick=android'
     );
+    expect(screen.getByRole('link', { name: /Download Android App/i })).toHaveAttribute(
+      'href',
+      'https://github.com/arka1m/Silent-VPN/releases/download/android-latest/silent-vpn-android.apk'
+    );
   });
 });
