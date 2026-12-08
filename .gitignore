@@ -20,6 +20,9 @@ node_modules/
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
+desktop-app/node_modules/
+desktop-app/dist-renderer/
+desktop-app/release/
 *.tsbuildinfo
 npm-debug.log*
 

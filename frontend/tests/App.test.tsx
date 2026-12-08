@@ -97,17 +97,29 @@ describe('SILENT VPN Frontend', () => {
     }
   });
 
-  it('exposes clean Windows, macOS, Linux, Android, and universal client downloads on /download', () => {
+  it('exposes native Windows, macOS, Linux, Android apps and portable CLI downloads on /download', () => {
     renderAtRoute('/download');
-    expect(screen.getByRole('link', { name: /Download for Windows/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Download Windows App/i })).toHaveAttribute(
+      'href',
+      'https://github.com/arka1m/Silent-VPN/releases/download/desktop-latest/Silent-VPN-Windows.exe'
+    );
+    expect(screen.getByRole('link', { name: /Download macOS App/i })).toHaveAttribute(
+      'href',
+      'https://github.com/arka1m/Silent-VPN/releases/download/desktop-latest/Silent-VPN-macOS.dmg'
+    );
+    expect(screen.getByRole('link', { name: /Download Linux App/i })).toHaveAttribute(
+      'href',
+      'https://github.com/arka1m/Silent-VPN/releases/download/desktop-latest/Silent-VPN-Linux.AppImage'
+    );
+    expect(screen.getByRole('link', { name: /Portable Windows CLI/i })).toHaveAttribute(
       'href',
       expect.stringContaining('/downloads/silent-vpn-windows.zip')
     );
-    expect(screen.getByRole('link', { name: /Download for macOS/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Portable macOS CLI/i })).toHaveAttribute(
       'href',
       expect.stringContaining('/downloads/silent-vpn-mac.zip')
     );
-    expect(screen.getByRole('link', { name: /Download for Linux/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Portable Linux CLI/i })).toHaveAttribute(
       'href',
       expect.stringContaining('/downloads/silent-vpn-linux.zip')
     );

@@ -205,9 +205,9 @@ export const HomePage: React.FC = () => {
             </p>
             <div className="flex flex-wrap gap-2.5 pt-1">
               {[
-                { label: 'Windows (.zip)', href: `${BASE_PREFIX}downloads/silent-vpn-windows.zip`, file: 'silent-vpn-windows.zip', platform: 'windows' as const },
-                { label: 'macOS (.zip)', href: `${BASE_PREFIX}downloads/silent-vpn-mac.zip`, file: 'silent-vpn-mac.zip', platform: 'macos' as const },
-                { label: 'Linux (.zip)', href: `${BASE_PREFIX}downloads/silent-vpn-linux.zip`, file: 'silent-vpn-linux.zip', platform: 'linux' as const },
+                { label: 'Windows (.exe)', href: 'https://github.com/arka1m/Silent-VPN/releases/download/desktop-latest/Silent-VPN-Windows.exe', file: 'Silent-VPN-Windows.exe', platform: 'windows' as const },
+                { label: 'macOS (.dmg)', href: 'https://github.com/arka1m/Silent-VPN/releases/download/desktop-latest/Silent-VPN-macOS.dmg', file: 'Silent-VPN-macOS.dmg', platform: 'macos' as const },
+                { label: 'Linux (.AppImage)', href: 'https://github.com/arka1m/Silent-VPN/releases/download/desktop-latest/Silent-VPN-Linux.AppImage', file: 'Silent-VPN-Linux.AppImage', platform: 'linux' as const },
                 { label: 'Android (.apk)', href: 'https://github.com/arka1m/Silent-VPN/releases/download/android-latest/silent-vpn-android.apk', file: 'silent-vpn-android.apk', platform: 'android' as const },
               ].map((item) => (
                 <a

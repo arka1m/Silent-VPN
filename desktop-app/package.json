@@ -1,0 +1,84 @@
+{
+  "name": "silent-vpn-desktop",
+  "productName": "SILENT VPN",
+  "version": "1.1.0",
+  "description": "SILENT VPN native cross-platform desktop application",
+  "main": "electron/main.cjs",
+  "author": "SILENT VPN",
+  "license": "MIT",
+  "scripts": {
+    "dev:ui": "vite",
+    "build:ui": "vite build",
+    "start": "npm run build:ui && electron .",
+    "pack:win": "npm run build:ui && electron-builder --win portable --x64",
+    "pack:mac": "npm run build:ui && electron-builder --mac dmg",
+    "pack:linux": "npm run build:ui && electron-builder --linux AppImage"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwindcss": "^4.0.0",
+    "typescript": "~5.7.2",
+    "vite": "^6.1.0"
+  },
+  "build": {
+    "appId": "com.silentvpn.desktop",
+    "productName": "SILENT VPN",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist-renderer/**/*",
+      "electron/**/*",
+      "build/**/*"
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Silent-VPN-Windows.exe"
+    },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.utilities",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "artifactName": "Silent-VPN-macOS.dmg"
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Network",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Silent-VPN-Linux.AppImage"
+    }
+  }
+}

@@ -7,7 +7,8 @@
 
 - **Official Website:** https://arka1m.github.io/Silent-VPN/
 - **Download Center:** https://arka1m.github.io/Silent-VPN/download
-- **Direct Client Downloads:** [Windows](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-windows.zip) · [macOS](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-mac.zip) · [Linux](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-linux.zip) · [Android (.apk)](https://github.com/arka1m/Silent-VPN/releases/download/android-latest/silent-vpn-android.apk) · [Android Guide](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-android.zip) · [All Platforms](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-all.zip)
+- **Direct App Downloads:** [Windows (.exe)](https://github.com/arka1m/Silent-VPN/releases/download/desktop-latest/Silent-VPN-Windows.exe) · [macOS (.dmg)](https://github.com/arka1m/Silent-VPN/releases/download/desktop-latest/Silent-VPN-macOS.dmg) · [Linux (.AppImage)](https://github.com/arka1m/Silent-VPN/releases/download/desktop-latest/Silent-VPN-Linux.AppImage) · [Android (.apk)](https://github.com/arka1m/Silent-VPN/releases/download/android-latest/silent-vpn-android.apk)
+- **Portable CLI Bundles (.zip):** [Windows CLI](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-windows.zip) · [macOS CLI](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-mac.zip) · [Linux CLI](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-linux.zip) · [Android Guide](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-android.zip) · [All Platforms](https://arka1m.github.io/Silent-VPN/downloads/silent-vpn-all.zip)
 
 ---
 
@@ -48,7 +49,8 @@ A production-oriented, multi-transport VPN platform powered by **WireGuard**, **
 silent-vpn/
 ├── frontend/                  # React + TypeScript + Vite + Tailwind CSS web app & dashboards
 ├── backend/                   # FastAPI Control Plane API (Auth, JWT, IPAM, Devices, Admin)
-├── desktop/                   # Local in-app VPN daemon (127.0.0.1:41990) & multi-transport CLI
+├── desktop-app/               # Standalone Electron desktop application (.exe / .dmg / .AppImage)
+├── desktop/                   # Portable CLI client & loopback daemon (127.0.0.1:41990)
 ├── vpn-server/                # Ubuntu 24.04 WireGuard, VLESS-REALITY & SS2022 provisioning + Node Agent
 ├── infra/                     # Ubuntu initial server hardening & security audit scripts
 ├── android/                   # Native Kotlin Android VpnService app & Gradle APK project

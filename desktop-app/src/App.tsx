@@ -1,0 +1,1296 @@
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  CheckCircle2,
+  Cpu,
+  Download,
+  Globe,
+  HardDrive,
+  KeyRound,
+  Lock,
+  LogOut,
+  Power,
+  RefreshCw,
+  Search,
+  Server,
+  Settings,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  Terminal,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  Wifi,
+  Zap,
+} from 'lucide-react';
+import { SilentLogo } from '@web/components/SilentLogo';
+import { WorldMap } from '@web/components/WorldMap';
+import { PLANNED_SERVER_LOCATIONS } from '@web/data/vpnCatalog';
+import type {
+  AdminOverview,
+  AuthSession,
+  DeviceRecord,
+  DnsProtectionMode,
+  ServerLocation,
+  SubscriptionStatus,
+  TransportMode,
+  UserProfile,
+} from '@web/types/vpn';
+
+declare const __SILENT_DEFAULT_API__: string;
+
+interface DesktopEngineStatus {
+  daemon_online: boolean;
+  platform: string;
+  tunnel_state: 'disconnected' | 'connected';
+  active_device_id: number | null;
+  active_server_id: string | null;
+  active_transport: TransportMode | null;
+  endpoint: string | null;
+  assigned_ip: string | null;
+  uptime_seconds: number;
+  socks_proxy: string | null;
+  http_proxy: string | null;
+  system_proxy_enabled: boolean;
+  installed_binaries: {
+    xray: string | null;
+    sslocal: string | null;
+    wg: string | null;
+  };
+  installer: {
+    state: 'idle' | 'downloading' | 'extracting' | 'ready' | 'error';
+    percent: number;
+    message: string;
+  };
+  last_error: string | null;
+  recent_logs: string[];
+}
+
+interface SilentDesktopBridge {
+  getStatus: () => Promise<DesktopEngineStatus>;
+  keygen: () => Promise<string>;
+  hasKey: (pubKey: string) => Promise<boolean>;
+  installXray: () => Promise<DesktopEngineStatus>;
+  connect: (payload: {
+    apiBaseUrl: string;
+    accessToken: string;
+    deviceId: number;
+    devicePublicKey: string;
+    transportMode: TransportMode;
+    dnsMode: DnsProtectionMode;
+    routeSystemProxy: boolean;
+  }) => Promise<DesktopEngineStatus>;
+  disconnect: () => Promise<DesktopEngineStatus>;
+  publicIp: () => Promise<{ public_ip: string; via_tunnel: boolean }>;
+  onStatus: (cb: (data: DesktopEngineStatus) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    silentDesktop?: SilentDesktopBridge;
+  }
+}
+
+const TOKEN_STORAGE_KEY = 'silent_desktop_auth_v1';
+const API_URL_STORAGE_KEY = 'silent_desktop_api_url_v1';
+
+function normalizeServer(raw: Record<string, unknown>): ServerLocation {
+  return {
+    id: String(raw.id ?? ''),
+    country: String(raw.country ?? ''),
+    city: String(raw.city ?? ''),
+    countryCode: String(raw.countryCode ?? raw.country_code ?? 'XX'),
+    regionLabel: String(raw.regionLabel ?? raw.region_label ?? 'Global'),
+    tier: raw.tier === 'premium' ? 'premium' : 'free',
+    status: (raw.status as ServerLocation['status']) ?? 'planned',
+    protocol: 'WireGuard',
+    endpointHost: (raw.endpointHost ?? raw.endpoint_host ?? null) as string | null,
+    listenPort: typeof raw.listenPort === 'number' ? raw.listenPort : typeof raw.listen_port === 'number' ? raw.listen_port : undefined,
+    latencyMs: typeof raw.latencyMs === 'number' ? raw.latencyMs : typeof raw.latency_ms === 'number' ? raw.latency_ms : null,
+    loadPercent: typeof raw.loadPercent === 'number' ? raw.loadPercent : typeof raw.load_percent === 'number' ? raw.load_percent : null,
+    activePeers: typeof raw.activePeers === 'number' ? raw.activePeers : typeof raw.active_peers === 'number' ? raw.active_peers : undefined,
+    mapX: typeof raw.mapX === 'number' ? raw.mapX : typeof raw.map_x === 'number' ? raw.map_x : 500,
+    mapY: typeof raw.mapY === 'number' ? raw.mapY : typeof raw.map_y === 'number' ? raw.map_y : 220,
+    notes: String(raw.notes ?? ''),
+  };
+}
+
+function formatDuration(totalSec: number): string {
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+async function apiJson<T>(
+  baseUrl: string,
+  path: string,
+  options: RequestInit = {},
+  token?: string | null
+): Promise<T> {
+  const headers = new Headers(options.headers || {});
+  headers.set('Accept', 'application/json');
+  if (options.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const url = `${baseUrl.replace(/\/+$/, '')}${path}`;
+  const res = await fetch(url, { ...options, headers });
+  const text = await res.text();
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    parsed = {};
+  }
+  if (!res.ok) {
+    throw new Error(String(parsed.detail || `Request failed (HTTP ${res.status})`));
+  }
+  return parsed as T;
+}
+
+export default function App() {
+  const bridge = window.silentDesktop;
+
+  const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => {
+    const saved = localStorage.getItem(API_URL_STORAGE_KEY);
+    return saved || (typeof __SILENT_DEFAULT_API__ !== 'undefined' ? __SILENT_DEFAULT_API__ : 'http://127.0.0.1:8000/api/v1');
+  });
+  const [session, setSession] = useState<AuthSession | null>(() => {
+    try {
+      const raw = localStorage.getItem(TOKEN_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as AuthSession) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  // Auth form states (strictly blank by default — zero prefilled credentials)
+  const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showApiConfig, setShowApiConfig] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // App state
+  const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
+  const [servers, setServers] = useState<ServerLocation[]>(PLANNED_SERVER_LOCATIONS);
+  const [selectedServerId, setSelectedServerId] = useState<string>('local-dev-01');
+  const [serverQuery, setServerQuery] = useState('');
+  const [devices, setDevices] = useState<DeviceRecord[]>([]);
+  const [subscription, setSubscription] = useState<SubscriptionStatus | null>(null);
+  const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null);
+  const [adminUsers, setAdminUsers] = useState<UserProfile[]>([]);
+
+  // Tunnel & engine preferences
+  const [engine, setEngine] = useState<DesktopEngineStatus | null>(null);
+  const [transportMode, setTransportMode] = useState<TransportMode>('vless-reality');
+  const [dnsMode, setDnsMode] = useState<DnsProtectionMode>('adblock');
+  const [routeSystemProxy, setRouteSystemProxy] = useState(true);
+  const [connecting, setConnecting] = useState(false);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
+  const [publicIpInfo, setPublicIpInfo] = useState<{ public_ip: string; via_tunnel: boolean } | null>(null);
+  const [checkingIp, setCheckingIp] = useState(false);
+  const [railTab, setRailTab] = useState<'locations' | 'devices' | 'account' | 'admin'>('locations');
+
+  const saveApiBase = (val: string) => {
+    const clean = val.trim().replace(/\/+$/, '');
+    setApiBaseUrl(clean);
+    localStorage.setItem(API_URL_STORAGE_KEY, clean);
+  };
+
+  const persistSession = (next: AuthSession | null) => {
+    setSession(next);
+    if (next) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(next));
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  };
+
+  const refreshEngine = useCallback(async () => {
+    if (!bridge) return;
+    try {
+      const st = await bridge.getStatus();
+      setEngine(st);
+    } catch {
+      // ignore initial IPC race
+    }
+  }, [bridge]);
+
+  const refreshControlPlane = useCallback(async () => {
+    try {
+      const rawServers = await apiJson<Array<Record<string, unknown>>>(apiBaseUrl, '/servers');
+      const normalized = rawServers.map(normalizeServer);
+      if (normalized.length > 0) {
+        setServers(normalized);
+        setSelectedServerId((prev) => {
+          if (normalized.some((s) => s.id === prev)) return prev;
+          const online = normalized.find((s) => s.status === 'online');
+          return online ? online.id : normalized[0].id;
+        });
+      }
+      setBackendOnline(true);
+    } catch {
+      setBackendOnline(false);
+    }
+
+    if (!session?.access_token) return;
+    try {
+      const [me, sub, devs] = await Promise.all([
+        apiJson<UserProfile>(apiBaseUrl, '/users/me', {}, session.access_token),
+        apiJson<SubscriptionStatus>(apiBaseUrl, '/users/me/subscription', {}, session.access_token),
+        apiJson<DeviceRecord[]>(apiBaseUrl, '/devices', {}, session.access_token),
+      ]);
+      setDevices(devs);
+      setSubscription(sub);
+      if (
+        me.role !== session.user.role ||
+        me.plan_tier !== session.user.plan_tier ||
+        me.full_name !== session.user.full_name
+      ) {
+        persistSession({ ...session, user: me });
+      }
+      if (me.role === 'admin') {
+        const [ov, users] = await Promise.all([
+          apiJson<AdminOverview>(apiBaseUrl, '/admin/overview', {}, session.access_token),
+          apiJson<UserProfile[]>(apiBaseUrl, '/admin/users', {}, session.access_token),
+        ]);
+        setAdminOverview(ov);
+        setAdminUsers(users);
+      } else {
+        setAdminOverview(null);
+        setAdminUsers([]);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('401')) {
+        persistSession(null);
+      }
+    }
+  }, [apiBaseUrl, session]);
+
+  useEffect(() => {
+    refreshEngine();
+    if (!bridge) return;
+    const unsub = bridge.onStatus((st) => setEngine(st));
+    const interval = setInterval(refreshEngine, 1500);
+    return () => {
+      unsub();
+      clearInterval(interval);
+    };
+  }, [bridge, refreshEngine]);
+
+  useEffect(() => {
+    refreshControlPlane();
+    const timer = setInterval(refreshControlPlane, 12000);
+    return () => clearInterval(timer);
+  }, [refreshControlPlane]);
+
+  const handleAuthSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthBusy(true);
+    try {
+      const path = authMode === 'register' ? '/auth/register' : '/auth/login';
+      const body =
+        authMode === 'register'
+          ? { full_name: fullName.trim() || 'Silent User', email: email.trim(), password }
+          : { email: email.trim(), password };
+      const data = await apiJson<AuthSession>(apiBaseUrl, path, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      persistSession(data);
+      setPassword('');
+      setActionMsg(`Welcome, ${data.user.full_name}. Account synced on ${data.user.plan_tier.toUpperCase()} tier.`);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (bridge && engine?.tunnel_state === 'connected') {
+      await bridge.disconnect();
+    }
+    persistSession(null);
+    setDevices([]);
+    setSubscription(null);
+    setPublicIpInfo(null);
+    setActionMsg(null);
+    setActionErr(null);
+  };
+
+  const handleInstallXray = async () => {
+    if (!bridge) return;
+    setActionErr(null);
+    setActionMsg('Downloading verified Xray-core v25.3.6 binary...');
+    try {
+      const st = await bridge.installXray();
+      setEngine(st);
+      setActionMsg('Xray-core installed cleanly inside ~/.silentvpn/bin.');
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Failed to install Xray.');
+    }
+  };
+
+  const handleConnect = async (overrideServerId?: string) => {
+    if (!bridge || !session) return;
+    setActionErr(null);
+    setActionMsg(null);
+    setConnecting(true);
+
+    try {
+      // 1. Ensure Xray binary exists
+      const curStatus = await bridge.getStatus();
+      if (!curStatus.installed_binaries.xray) {
+        setActionMsg('First-time setup: downloading Xray-core encryption engine...');
+        await bridge.installXray();
+      }
+
+      // 2. Pick target server
+      let targetServer = servers.find((s) => s.id === (overrideServerId || selectedServerId));
+      if (!overrideServerId || !targetServer || targetServer.status !== 'online') {
+        try {
+          const fastest = await apiJson<Record<string, unknown>>(
+            apiBaseUrl,
+            '/servers/fastest',
+            {},
+            session.access_token
+          );
+          targetServer = normalizeServer(fastest);
+        } catch {
+          const onlineFallback = servers.find(
+            (s) => s.status === 'online' && (session.user.plan_tier === 'premium' || s.tier === 'free')
+          );
+          if (onlineFallback) targetServer = onlineFallback;
+        }
+      }
+
+      if (!targetServer) {
+        throw new Error('No VPN server available.');
+      }
+      if (targetServer.status !== 'online') {
+        throw new Error(
+          `${targetServer.city} (${targetServer.id}) is currently ${targetServer.status.toUpperCase()}. Select an ONLINE node like local-dev-01 or deploy a cloud exit node.`
+        );
+      }
+      if (targetServer.tier === 'premium' && session.user.plan_tier !== 'premium') {
+        throw new Error(
+          `${targetServer.city} requires a Pro Plan. Choose a Free server or ask Admin to unlock Pro on your account.`
+        );
+      }
+
+      setSelectedServerId(targetServer.id);
+      setActionMsg(`Provisioning encrypted key for ${targetServer.city}...`);
+
+      // 3. Reuse matching local key device or provision fresh one (free plan auto-rotation)
+      const currentDevs = await apiJson<DeviceRecord[]>(apiBaseUrl, '/devices', {}, session.access_token);
+      let activeDev: DeviceRecord | undefined;
+      for (const dev of currentDevs) {
+        if (!dev.is_revoked && dev.server_id === targetServer.id) {
+          const hasLocal = await bridge.hasKey(dev.public_key);
+          if (hasLocal) {
+            activeDev = dev;
+            break;
+          }
+        }
+      }
+
+      if (!activeDev) {
+        const subInfo = await apiJson<SubscriptionStatus>(
+          apiBaseUrl,
+          '/users/me/subscription',
+          {},
+          session.access_token
+        );
+        if (currentDevs.length >= subInfo.max_devices && currentDevs.length > 0) {
+          // Rotate oldest device cleanly so single-device Free plan never blocks Quick Connect
+          await apiJson(apiBaseUrl, `/devices/${currentDevs[0].id}`, { method: 'DELETE' }, session.access_token);
+        }
+        const pubKey = await bridge.keygen();
+        const osLabel =
+          curStatus.platform === 'darwin'
+            ? 'macos'
+            : curStatus.platform === 'linux'
+              ? 'linux'
+              : 'windows';
+        activeDev = await apiJson<DeviceRecord>(
+          apiBaseUrl,
+          '/devices',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              server_id: targetServer.id,
+              device_name: `Desktop-${targetServer.countryCode}`,
+              platform: osLabel,
+              transport_mode: transportMode,
+              public_key: pubKey,
+            }),
+          },
+          session.access_token
+        );
+      }
+
+      setActionMsg(`Establishing ${transportMode.toUpperCase()} tunnel to ${targetServer.city}...`);
+      const nextStatus = await bridge.connect({
+        apiBaseUrl,
+        accessToken: session.access_token,
+        deviceId: activeDev.id,
+        devicePublicKey: activeDev.public_key,
+        transportMode,
+        dnsMode,
+        routeSystemProxy,
+      });
+      setEngine(nextStatus);
+      setActionMsg(`Protected via ${targetServer.city} (${targetServer.id})!`);
+      refreshControlPlane();
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Connection failed.');
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    if (!bridge) return;
+    setActionErr(null);
+    const st = await bridge.disconnect();
+    setEngine(st);
+    setPublicIpInfo(null);
+    setActionMsg('Tunnel disconnected and system proxy restored.');
+  };
+
+  const handleCheckIp = async () => {
+    if (!bridge) return;
+    setCheckingIp(true);
+    setActionErr(null);
+    try {
+      const info = await bridge.publicIp();
+      setPublicIpInfo(info);
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Public IP lookup failed.');
+    } finally {
+      setCheckingIp(false);
+    }
+  };
+
+  const handleDeleteDevice = async (id: number) => {
+    if (!session) return;
+    try {
+      await apiJson(apiBaseUrl, `/devices/${id}`, { method: 'DELETE' }, session.access_token);
+      setActionMsg(`Device #${id} removed.`);
+      refreshControlPlane();
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Delete failed.');
+    }
+  };
+
+  const handleAdminPlanToggle = async (u: UserProfile) => {
+    if (!session) return;
+    const nextPlan = u.plan_tier === 'premium' ? 'free' : 'premium';
+    try {
+      await apiJson(apiBaseUrl, `/admin/users/${u.id}/plan?plan_tier=${nextPlan}`, { method: 'POST' }, session.access_token);
+      refreshControlPlane();
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Plan update failed.');
+    }
+  };
+
+  const handleAdminRoleToggle = async (u: UserProfile) => {
+    if (!session) return;
+    const nextRole = u.role === 'admin' ? 'user' : 'admin';
+    try {
+      await apiJson(apiBaseUrl, `/admin/users/${u.id}/role?role=${nextRole}`, { method: 'POST' }, session.access_token);
+      refreshControlPlane();
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Role update failed.');
+    }
+  };
+
+  const selectedServer = useMemo(
+    () => servers.find((s) => s.id === selectedServerId) ?? servers[0],
+    [servers, selectedServerId]
+  );
+
+  const filteredServers = useMemo(() => {
+    const q = serverQuery.trim().toLowerCase();
+    return servers.filter(
+      (s) =>
+        !q ||
+        s.city.toLowerCase().includes(q) ||
+        s.country.toLowerCase().includes(q) ||
+        s.id.toLowerCase().includes(q)
+    );
+  }, [servers, serverQuery]);
+
+  const isConnected = engine?.tunnel_state === 'connected';
+  const connectedServer = useMemo(
+    () => servers.find((s) => s.id === engine?.active_server_id) ?? null,
+    [servers, engine?.active_server_id]
+  );
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#040706] text-zinc-100">
+      {/* Top Window Bar */}
+      <header className="flex h-14 shrink-0 items-center justify-between border-b border-emerald-950/60 bg-[#050a08]/95 px-4">
+        <div className="flex items-center gap-3">
+          <SilentLogo size={30} showText subtitle />
+          <div className="hidden h-5 w-px bg-emerald-950/80 sm:block" />
+          <div
+            className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium ${
+              isConnected
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                : 'border-zinc-800 bg-zinc-900/80 text-zinc-400'
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                isConnected ? 'animate-pulse bg-emerald-400' : 'bg-zinc-500'
+              }`}
+            />
+            {isConnected
+              ? `PROTECTED • ${connectedServer?.city || engine?.active_server_id}`
+              : 'UNPROTECTED'}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div
+            className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] sm:flex ${
+              backendOnline
+                ? 'border-emerald-900/70 bg-emerald-950/30 text-emerald-300'
+                : 'border-amber-900/60 bg-amber-950/20 text-amber-300'
+            }`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${backendOnline ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+            {backendOnline ? 'Control Plane Online' : 'Control Plane Offline'}
+          </div>
+
+          {session && (
+            <div className="flex items-center gap-2 rounded-lg border border-emerald-950/70 bg-[#08100d] px-2.5 py-1 text-xs">
+              <span className="max-w-[140px] truncate text-zinc-200">{session.user.full_name}</span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                  session.user.plan_tier === 'premium'
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-zinc-800 text-zinc-300'
+                }`}
+              >
+                {session.user.role === 'admin' ? 'ADMIN · ' : ''}
+                {session.user.plan_tier === 'premium' ? 'PRO' : 'FREE'}
+              </span>
+              <button
+                onClick={handleSignOut}
+                title="Sign out"
+                className="ml-1 rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* Main Content */}
+      {!session ? (
+        /* Unauthenticated First-Time User View (ProtonVPN / NordVPN clean gate) */
+        <div className="relative flex flex-1 items-center justify-center overflow-y-auto p-6">
+          <div className="pointer-events-none absolute inset-0 opacity-20">
+            <WorldMap locations={servers} />
+          </div>
+
+          <div className="glow-card relative z-10 w-full max-w-md rounded-2xl border border-emerald-900/50 bg-[#070d0b]/95 p-6 backdrop-blur-xl">
+            <div className="mb-5 text-center">
+              <div className="mx-auto mb-3 flex justify-center">
+                <SilentLogo size={42} showText={false} />
+              </div>
+              <h1 className="text-xl font-bold tracking-tight text-white">
+                {authMode === 'register' ? 'Create Your Free SILENT Account' : 'Sign In to SILENT VPN'}
+              </h1>
+              <p className="mt-1 text-xs text-zinc-400">
+                Every user starts with their own private Free account (1 device). Upgraded plans unlock automatically.
+              </p>
+            </div>
+
+            <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl border border-emerald-950/70 bg-[#040706] p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('register');
+                  setAuthError(null);
+                }}
+                className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
+                  authMode === 'register'
+                    ? 'bg-emerald-500 text-zinc-950'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                Create Account
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('login');
+                  setAuthError(null);
+                }}
+                className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
+                  authMode === 'login'
+                    ? 'bg-emerald-500 text-zinc-950'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <UserCheck className="h-3.5 w-3.5" />
+                Sign In
+              </button>
+            </div>
+
+            <form onSubmit={handleAuthSubmit} className="space-y-3">
+              {authMode === 'register' && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-zinc-400">Full Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Alex Mercer"
+                    className="w-full rounded-xl border border-emerald-950/80 bg-[#040706] px-3 py-2 text-sm text-white placeholder-zinc-600 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">Email Address</label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full rounded-xl border border-emerald-950/80 bg-[#040706] px-3 py-2 text-sm text-white placeholder-zinc-600 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  className="w-full rounded-xl border border-emerald-950/80 bg-[#040706] px-3 py-2 text-sm text-white placeholder-zinc-600 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              {authError && (
+                <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {authError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 py-2.5 text-sm font-bold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-60"
+              >
+                <Shield className="h-4 w-4" />
+                {authBusy
+                  ? 'Connecting...'
+                  : authMode === 'register'
+                    ? 'Create Free Account & Enter'
+                    : 'Sign In to SILENT VPN'}
+              </button>
+            </form>
+
+            <div className="mt-4 border-t border-emerald-950/70 pt-3">
+              <button
+                type="button"
+                onClick={() => setShowApiConfig((v) => !v)}
+                className="flex items-center gap-1.5 text-[11px] text-zinc-400 hover:text-emerald-300"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                {showApiConfig ? 'Hide Control Plane API URL' : `Control Plane: ${apiBaseUrl}`}
+              </button>
+
+              {showApiConfig && (
+                <div className="mt-2 flex gap-2">
+                  <input
+                    type="text"
+                    value={apiBaseUrl}
+                    onChange={(e) => saveApiBase(e.target.value)}
+                    className="flex-1 rounded-lg border border-emerald-950/80 bg-[#040706] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 focus:border-emerald-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={refreshControlPlane}
+                    className="rounded-lg border border-emerald-900/70 bg-emerald-950/40 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-900/50"
+                  >
+                    Test
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Authenticated ProtonVPN / NordVPN Desktop Workspace */
+        <div className="flex flex-1 overflow-hidden">
+          {/* Left Connection & Control Rail */}
+          <aside className="flex w-[370px] shrink-0 flex-col border-r border-emerald-950/60 bg-[#060b09]">
+            {/* Hero Quick-Connect Card */}
+            <div className="border-b border-emerald-950/60 p-4">
+              <div
+                className={`rounded-2xl border p-4 transition ${
+                  isConnected
+                    ? 'border-emerald-500/45 bg-gradient-to-b from-emerald-950/50 to-[#050a08]'
+                    : 'border-emerald-950/70 bg-[#080f0c]'
+                }`}
+              >
+                <div className="flex items-start justify-between">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                      {isConnected ? (
+                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                      ) : (
+                        <ShieldAlert className="h-3.5 w-3.5 text-zinc-500" />
+                      )}
+                      {isConnected ? 'Tunnel Active' : 'Ready to Protect'}
+                    </div>
+                    <h2 className="mt-1 text-lg font-bold text-white">
+                      {isConnected
+                        ? `${connectedServer?.city || engine?.active_server_id}`
+                        : selectedServer
+                          ? `${selectedServer.city}, ${selectedServer.countryCode}`
+                          : 'Fastest Server'}
+                    </h2>
+                    <p className="text-xs text-zinc-400">
+                      {isConnected
+                        ? `${engine?.active_transport?.toUpperCase()} • ${engine?.endpoint || 'Verified Exit'}`
+                        : selectedServer?.status === 'online'
+                          ? `Online Node • ${selectedServer.tier.toUpperCase()} Tier`
+                          : 'Auto-picks fastest online server'}
+                    </p>
+                  </div>
+
+                  {isConnected && (
+                    <span className="rounded-lg bg-emerald-500/15 px-2 py-1 font-mono text-xs font-semibold text-emerald-300">
+                      {formatDuration(engine?.uptime_seconds || 0)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-4">
+                  {isConnected ? (
+                    <button
+                      onClick={handleDisconnect}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/15 py-2.5 text-sm font-bold text-rose-200 transition hover:bg-rose-500/25"
+                    >
+                      <Power className="h-4 w-4" />
+                      Disconnect Tunnel
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => handleConnect()}
+                      disabled={connecting}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 py-2.5 text-sm font-bold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:opacity-60"
+                    >
+                      <Zap className="h-4 w-4" />
+                      {connecting ? 'Securing Tunnel...' : 'Quick Connect'}
+                    </button>
+                  )}
+                </div>
+
+                {/* Live Tunnel Metrics */}
+                {isConnected && (
+                  <div className="mt-3 grid grid-cols-2 gap-2 border-t border-emerald-950/70 pt-3 text-[11px]">
+                    <div className="rounded-lg bg-[#040706]/80 px-2.5 py-1.5">
+                      <span className="block text-zinc-500">Assigned IP</span>
+                      <span className="font-mono font-semibold text-emerald-300">{engine?.assigned_ip}</span>
+                    </div>
+                    <div className="rounded-lg bg-[#040706]/80 px-2.5 py-1.5">
+                      <span className="block text-zinc-500">System Proxy</span>
+                      <span className="font-mono font-semibold text-zinc-200">
+                        {engine?.system_proxy_enabled ? '127.0.0.1:10809' : 'Manual Only'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Xray Engine One-Click Auto Installer Banner if Missing */}
+              {engine && !engine.installed_binaries.xray && (
+                <div className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-amber-200">Xray Encryption Engine Missing</p>
+                      <p className="text-[11px] text-amber-300/80">
+                        One-click download installs standalone Xray binary locally.
+                      </p>
+                    </div>
+                    <button
+                      onClick={handleInstallXray}
+                      disabled={engine.installer.state === 'downloading' || engine.installer.state === 'extracting'}
+                      className="flex shrink-0 items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-1.5 text-[11px] font-bold text-zinc-950 hover:bg-amber-300 disabled:opacity-60"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Install
+                    </button>
+                  </div>
+                  {engine.installer.state !== 'idle' && (
+                    <div className="mt-2">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-900">
+                        <div
+                          className="h-full bg-amber-400 transition-all"
+                          style={{ width: `${engine.installer.percent || 10}%` }}
+                        />
+                      </div>
+                      <p className="mt-1 text-[10px] text-amber-200">{engine.installer.message}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Quick Options Bar (Protocol, DNS, System Proxy) */}
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Stealth Protocol
+                  </label>
+                  <select
+                    value={transportMode}
+                    onChange={(e) => setTransportMode(e.target.value as TransportMode)}
+                    disabled={isConnected}
+                    className="w-full rounded-lg border border-emerald-950/70 bg-[#040706] px-2 py-1.5 text-xs text-zinc-200 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
+                  >
+                    <option value="vless-reality">VLESS-REALITY (TLS 443)</option>
+                    <option value="wireguard-over-tls443">WireGuard-TLS 443</option>
+                    <option value="shadowsocks-2022">Shadowsocks 2022</option>
+                    <option value="wireguard">Native WireGuard</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Threat Shield DNS
+                  </label>
+                  <select
+                    value={dnsMode}
+                    onChange={(e) => setDnsMode(e.target.value as DnsProtectionMode)}
+                    disabled={isConnected}
+                    className="w-full rounded-lg border border-emerald-950/70 bg-[#040706] px-2 py-1.5 text-xs text-zinc-200 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
+                  >
+                    <option value="adblock">Ad + Tracker Block</option>
+                    <option value="malware">Malware Guard</option>
+                    <option value="standard">Standard Zero-Log</option>
+                  </select>
+                </div>
+              </div>
+
+              <label className="mt-2.5 flex cursor-pointer items-center justify-between rounded-lg border border-emerald-950/60 bg-[#040706]/80 px-2.5 py-1.5 text-xs">
+                <span className="text-zinc-300">Route OS browser traffic automatically</span>
+                <input
+                  type="checkbox"
+                  checked={routeSystemProxy}
+                  onChange={(e) => setRouteSystemProxy(e.target.checked)}
+                  disabled={isConnected}
+                  className="h-3.5 w-3.5 accent-emerald-500"
+                />
+              </label>
+
+              {actionErr && (
+                <div className="mt-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
+                  {actionErr}
+                </div>
+              )}
+              {actionMsg && !actionErr && (
+                <div className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-300">
+                  {actionMsg}
+                </div>
+              )}
+            </div>
+
+            {/* Rail Navigation Tabs */}
+            <div className="grid shrink-0 grid-cols-4 border-b border-emerald-950/60 bg-[#040706] text-[11px] font-semibold">
+              <button
+                onClick={() => setRailTab('locations')}
+                className={`flex items-center justify-center gap-1 py-2.5 transition ${
+                  railTab === 'locations'
+                    ? 'border-b-2 border-emerald-400 text-emerald-300'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                <Globe className="h-3.5 w-3.5" />
+                Nodes
+              </button>
+              <button
+                onClick={() => setRailTab('devices')}
+                className={`flex items-center justify-center gap-1 py-2.5 transition ${
+                  railTab === 'devices'
+                    ? 'border-b-2 border-emerald-400 text-emerald-300'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                <HardDrive className="h-3.5 w-3.5" />
+                Keys ({devices.length})
+              </button>
+              <button
+                onClick={() => setRailTab('account')}
+                className={`flex items-center justify-center gap-1 py-2.5 transition ${
+                  railTab === 'account'
+                    ? 'border-b-2 border-emerald-400 text-emerald-300'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                <Settings className="h-3.5 w-3.5" />
+                Logs
+              </button>
+              {session.user.role === 'admin' && (
+                <button
+                  onClick={() => setRailTab('admin')}
+                  className={`flex items-center justify-center gap-1 py-2.5 transition ${
+                    railTab === 'admin'
+                      ? 'border-b-2 border-emerald-400 text-emerald-300'
+                      : 'text-zinc-500 hover:text-zinc-200'
+                  }`}
+                >
+                  <Cpu className="h-3.5 w-3.5" />
+                  Admin
+                </button>
+              )}
+            </div>
+
+            {/* Rail Tab Body */}
+            <div className="flex-1 overflow-y-auto p-3">
+              {railTab === 'locations' && (
+                <div className="space-y-2">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-zinc-500" />
+                    <input
+                      type="text"
+                      value={serverQuery}
+                      onChange={(e) => setServerQuery(e.target.value)}
+                      placeholder="Search country, city, or node..."
+                      className="w-full rounded-lg border border-emerald-950/70 bg-[#040706] py-1.5 pl-8 pr-3 text-xs text-zinc-200 placeholder-zinc-600 focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+
+                  {filteredServers.map((srv) => {
+                    const selected = selectedServer?.id === srv.id;
+                    const active = engine?.active_server_id === srv.id && isConnected;
+                    const locked = srv.tier === 'premium' && session.user.plan_tier !== 'premium';
+                    return (
+                      <div
+                        key={srv.id}
+                        onClick={() => setSelectedServerId(srv.id)}
+                        className={`cursor-pointer rounded-xl border p-2.5 transition ${
+                          active
+                            ? 'border-emerald-400/70 bg-emerald-500/15'
+                            : selected
+                              ? 'border-emerald-600/60 bg-[#0b1511]'
+                              : 'border-emerald-950/60 bg-[#070d0b] hover:border-emerald-800/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-emerald-900/60 bg-[#040706] font-mono text-[10px] font-bold text-emerald-300">
+                              {srv.countryCode}
+                            </span>
+                            <div>
+                              <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                                {srv.city}
+                                {locked && <Lock className="h-3 w-3 text-amber-400" />}
+                              </div>
+                              <div className="text-[10px] text-zinc-400">
+                                {srv.country} • <span className="font-mono">{srv.id}</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="text-right">
+                            <span
+                              className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                                srv.status === 'online'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : srv.status === 'offline'
+                                    ? 'bg-rose-500/15 text-rose-300'
+                                    : 'bg-zinc-800 text-zinc-400'
+                              }`}
+                            >
+                              {srv.status}
+                            </span>
+                            <div className="mt-0.5 text-[10px] text-zinc-500">
+                              {srv.tier === 'premium' ? 'PRO' : 'FREE'}
+                              {srv.latencyMs !== null ? ` • ${srv.latencyMs}ms` : ''}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {railTab === 'devices' && (
+                <div className="space-y-2.5">
+                  <div className="rounded-xl border border-emerald-950/70 bg-[#040706] p-3 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-zinc-400">Plan Device Slots</span>
+                      <span className="font-mono font-bold text-emerald-300">
+                        {subscription?.registered_devices ?? devices.length} / {subscription?.max_devices ?? 1}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-zinc-500">
+                      Private keys are generated locally using Curve25519 in Node crypto and never touch any server.
+                    </p>
+                  </div>
+
+                  {devices.length === 0 ? (
+                    <div className="rounded-xl border border-emerald-950/50 bg-[#040706]/50 p-4 text-center text-xs text-zinc-500">
+                      No devices registered yet. Click Quick Connect to provision your first device automatically.
+                    </div>
+                  ) : (
+                    devices.map((dev) => (
+                      <div
+                        key={dev.id}
+                        className="flex items-center justify-between rounded-xl border border-emerald-950/60 bg-[#070d0b] p-2.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-semibold text-white">
+                            <KeyRound className="h-3.5 w-3.5 text-emerald-400" />
+                            <span className="truncate">{dev.device_name}</span>
+                          </div>
+                          <div className="mt-0.5 font-mono text-[10px] text-zinc-400">
+                            {dev.server_id} • {dev.assigned_ip} • {dev.transport_mode}
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => handleDeleteDevice(dev.id)}
+                          title="Revoke device"
+                          className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-rose-500/15 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {railTab === 'account' && (
+                <div className="space-y-3 text-xs">
+                  <div className="rounded-xl border border-emerald-950/70 bg-[#040706] p-3 space-y-1.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                      Control Plane API Endpoint
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={apiBaseUrl}
+                        onChange={(e) => saveApiBase(e.target.value)}
+                        className="flex-1 rounded-lg border border-emerald-950/80 bg-[#070d0b] px-2 py-1 font-mono text-[11px] text-zinc-200 focus:border-emerald-500 focus:outline-none"
+                      />
+                      <button
+                        onClick={refreshControlPlane}
+                        className="rounded-lg border border-emerald-900/70 bg-emerald-950/40 px-2 py-1 text-emerald-300 hover:bg-emerald-900/50"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-emerald-950/70 bg-[#040706] p-3">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 font-semibold text-zinc-300">
+                        <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+                        Engine Telemetry
+                      </span>
+                      <span className="text-[10px] text-zinc-500">
+                        {engine?.installed_binaries.xray ? 'Xray Ready' : 'Xray Missing'}
+                      </span>
+                    </div>
+                    <div className="max-h-48 overflow-y-auto rounded-lg bg-black/70 p-2 font-mono text-[10px] text-emerald-300/90 space-y-0.5">
+                      {(engine?.recent_logs || []).length === 0 ? (
+                        <div className="text-zinc-600">No engine events yet.</div>
+                      ) : (
+                        engine?.recent_logs.map((line, i) => <div key={i}>{line}</div>)
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {railTab === 'admin' && session.user.role === 'admin' && (
+                <div className="space-y-3 text-xs">
+                  {adminOverview && (
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="rounded-xl border border-emerald-950/70 bg-[#040706] p-2.5 text-center">
+                        <div className="text-base font-bold text-white">{adminOverview.total_users}</div>
+                        <div className="text-[10px] text-zinc-500">Users</div>
+                      </div>
+                      <div className="rounded-xl border border-emerald-950/70 bg-[#040706] p-2.5 text-center">
+                        <div className="text-base font-bold text-emerald-400">{adminOverview.pro_users}</div>
+                        <div className="text-[10px] text-zinc-500">Pro Plan</div>
+                      </div>
+                      <div className="rounded-xl border border-emerald-950/70 bg-[#040706] p-2.5 text-center">
+                        <div className="text-base font-bold text-cyan-300">{adminOverview.total_downloads}</div>
+                        <div className="text-[10px] text-zinc-500">Downloads</div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                      User Plan & Admin Grants
+                    </div>
+                    {adminUsers.map((u) => (
+                      <div
+                        key={u.id}
+                        className="rounded-xl border border-emerald-950/60 bg-[#070d0b] p-2.5 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-white">{u.full_name}</div>
+                            <div className="truncate text-[10px] text-zinc-400">{u.email}</div>
+                          </div>
+                          <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-bold uppercase text-emerald-300">
+                            {u.role} · {u.plan_tier}
+                          </span>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <button
+                            onClick={() => handleAdminPlanToggle(u)}
+                            className="flex-1 rounded-lg border border-emerald-800/70 bg-emerald-950/30 py-1 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-900/40"
+                          >
+                            {u.plan_tier === 'premium' ? 'Set Free' : 'Grant Pro'}
+                          </button>
+                          <button
+                            onClick={() => handleAdminRoleToggle(u)}
+                            disabled={u.id === session.user.id}
+                            className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 py-1 text-[10px] font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                          >
+                            {u.role === 'admin' ? 'Remove Admin' : 'Make Admin'}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </aside>
+
+          {/* Right World Map Stage */}
+          <main className="relative flex flex-1 flex-col overflow-y-auto bg-[#040706] p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold tracking-tight text-white">Global Stealth Exit Mesh</h2>
+                <p className="text-[11px] text-zinc-400">
+                  Click any regional beacon on the Natural Earth map to inspect or route encrypted VLESS-REALITY traffic.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {publicIpInfo && (
+                  <div className="flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                    <span className="font-mono font-semibold text-white">{publicIpInfo.public_ip}</span>
+                    <span className="text-[10px] text-emerald-300">
+                      {publicIpInfo.via_tunnel ? '(Via Tunnel)' : '(Direct)'}
+                    </span>
+                  </div>
+                )}
+                <button
+                  onClick={handleCheckIp}
+                  disabled={checkingIp}
+                  className="flex items-center gap-1.5 rounded-xl border border-emerald-900/70 bg-[#08100d] px-3 py-1.5 text-xs font-medium text-emerald-300 transition hover:border-emerald-500/50 hover:bg-emerald-950/40"
+                >
+                  <Activity className="h-3.5 w-3.5" />
+                  {checkingIp ? 'Checking...' : 'Verify Public IP'}
+                </button>
+              </div>
+            </div>
+
+            {/* Interactive WorldMap Canvas */}
+            <div className="relative flex-1 min-h-0">
+              <WorldMap
+                locations={servers}
+                selectedId={selectedServer?.id}
+                onSelect={(loc) => setSelectedServerId(loc.id)}
+              />
+
+              {/* Floating Selected Server Card */}
+              {selectedServer && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-900/60 bg-[#070d0b]/95 px-4 py-3 backdrop-blur-md">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10">
+                      <Server className="h-5 w-5 text-emerald-400" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-bold text-white">
+                          {selectedServer.city}, {selectedServer.country}
+                        </span>
+                        <span className="rounded border border-emerald-900/70 bg-[#040706] px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                          {selectedServer.id}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                            selectedServer.tier === 'premium'
+                              ? 'bg-amber-500/15 text-amber-300'
+                              : 'bg-emerald-500/15 text-emerald-300'
+                          }`}
+                        >
+                          {selectedServer.tier === 'premium' ? 'Pro' : 'Free'}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-zinc-400">{selectedServer.notes}</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 rounded-lg border border-emerald-950/80 bg-[#040706] px-2.5 py-1.5 text-[11px] text-zinc-300">
+                      <Wifi className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>
+                        {selectedServer.status.toUpperCase()}
+                        {selectedServer.loadPercent !== null ? ` • Load ${selectedServer.loadPercent}%` : ''}
+                      </span>
+                    </div>
+
+                    {selectedServer.status === 'online' ? (
+                      <button
+                        onClick={() => handleConnect(selectedServer.id)}
+                        disabled={connecting}
+                        className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                      >
+                        <Zap className="h-3.5 w-3.5" />
+                        {isConnected && engine?.active_server_id === selectedServer.id
+                          ? 'Reconnect'
+                          : `Connect ${selectedServer.city}`}
+                      </button>
+                    ) : (
+                      <span className="rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-400">
+                        Deploy Node to Activate
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </main>
+        </div>
+      )}
+    </div>
+  );
+}
