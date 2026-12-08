@@ -50,7 +50,7 @@ const PLATFORMS: PlatformCard[] = [
     icon: Laptop,
     ctaLabel: 'Download Windows App (.exe)',
     highlights: [
-      'Standalone desktop app — no Python required (ProtonVPN / NordVPN style UI)',
+      'Windows Installer (.exe) — Start Menu shortcuts & Control Panel uninstall',
       'Built-in world map, account login, 1-click Auto-Connect & local X25519 keys',
       'One-click Xray installer + automatic Windows browser proxy routing',
     ],

@@ -10,7 +10,7 @@
     "dev:ui": "vite",
     "build:ui": "vite build",
     "start": "npm run build:ui && electron .",
-    "pack:win": "npm run build:ui && electron-builder --win portable --x64",
+    "pack:win": "npm run build:ui && electron-builder --win nsis --x64",
     "pack:mac": "npm run build:ui && electron-builder --mac dmg",
     "pack:linux": "npm run build:ui && electron-builder --linux AppImage"
   },
@@ -47,13 +47,22 @@
       "requestedExecutionLevel": "highestAvailable",
       "target": [
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
         }
       ],
       "artifactName": "Silent-VPN-Windows.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SILENT VPN",
+      "uninstallDisplayName": "SILENT VPN"
     },
     "mac": {
       "icon": "build/icon.png",

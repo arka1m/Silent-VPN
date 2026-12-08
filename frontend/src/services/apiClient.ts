@@ -303,6 +303,27 @@ export function adminSetUserRole(
   );
 }
 
+export function adminDeleteUser(
+  accessToken: string,
+  userId: number
+): Promise<{ status: string; user_id: number; email: string }> {
+  return apiRequest<{ status: string; user_id: number; email: string }>(
+    `/admin/users/${userId}`,
+    { method: 'DELETE' },
+    accessToken
+  );
+}
+
+export function adminCleanupTestAccounts(
+  accessToken: string
+): Promise<{ deleted_users: number }> {
+  return apiRequest<{ deleted_users: number }>(
+    '/admin/users/cleanup-test-accounts',
+    { method: 'POST' },
+    accessToken
+  );
+}
+
 export function fetchAdminDevices(accessToken: string): Promise<DeviceRecord[]> {
   return apiRequest<DeviceRecord[]>('/admin/devices', {}, accessToken);
 }

@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Activity, Cpu, Database, Download, Lock, RefreshCw, Search, ShieldAlert, Users } from 'lucide-react';
+import { Activity, Cpu, Database, Download, Lock, RefreshCw, Search, ShieldAlert, Trash2, Users } from 'lucide-react';
 import { StatusBadge } from '../components/StatusBadge';
 import { useAuth } from '../context/AuthContext';
 import {
+  adminCleanupTestAccounts,
+  adminDeleteUser,
   adminRevokeDevice,
   adminSetUserPlan,
   adminSetUserRole,
@@ -62,6 +64,11 @@ export const AdminPage: React.FC = () => {
 
   useEffect(() => {
     void loadAdminData();
+    if (!accessToken || user?.role !== 'admin') return;
+    const timer = window.setInterval(() => {
+      void loadAdminData();
+    }, 15000);
+    return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accessToken, user?.role]);
 
@@ -86,6 +93,28 @@ export const AdminPage: React.FC = () => {
       await loadAdminData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update user role.');
+    }
+  };
+
+  const handleDeleteUser = async (targetUser: UserProfile) => {
+    if (!accessToken || targetUser.id === user?.id) return;
+    setError(null);
+    try {
+      await adminDeleteUser(accessToken, targetUser.id);
+      await loadAdminData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove user.');
+    }
+  };
+
+  const handleCleanupTestUsers = async () => {
+    if (!accessToken) return;
+    setError(null);
+    try {
+      await adminCleanupTestAccounts(accessToken);
+      await loadAdminData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to clean up test accounts.');
     }
   };
 
@@ -201,11 +230,22 @@ export const AdminPage: React.FC = () => {
                 <Users className="h-4 w-4 text-[#00ff88]" />
                 Users ({users.length})
               </h2>
-              {overview && (
-                <span className="font-mono text-[11px] text-zinc-400">
-                  {overview.admin_users} Admin(s) · Admins inherit Pro automatically
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {users.some((u) => /^(e2e_|tunnel_)[^@]*@example\.com$/i.test(u.email)) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCleanupTestUsers()}
+                    className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-300 hover:border-amber-400"
+                  >
+                    Clean Test Users
+                  </button>
+                )}
+                {overview && (
+                  <span className="font-mono text-[11px] text-zinc-400">
+                    {overview.admin_users} Admin(s) · Admins inherit Pro automatically
+                  </span>
+                )}
+              </div>
             </div>
             <div className="relative mb-3">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-zinc-500" />
@@ -213,7 +253,7 @@ export const AdminPage: React.FC = () => {
                 type="search"
                 value={userSearch}
                 onChange={(e) => setUserSearch(e.target.value)}
-                placeholder="Search user email to promote Admin or switch plan..."
+                placeholder="Search user email to promote Admin, change plan, or delete..."
                 aria-label="Search users"
                 className="w-full rounded-xl border border-emerald-500/20 bg-[#040706] py-2 pl-8 pr-3 text-xs text-white placeholder:text-zinc-500 focus:border-[#00ff88] focus:outline-none"
               />
@@ -225,22 +265,29 @@ export const AdminPage: React.FC = () => {
                 )
                 .map((u) => {
                 const isSelf = u.id === user?.id;
+                const activeSessions = u.active_sessions ?? 0;
                 return (
                   <div
                     key={u.id}
                     className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#040706] px-4 py-3 text-xs"
                   >
                     <div>
-                      <div className="flex items-center gap-2 font-semibold text-white">
+                      <div className="flex flex-wrap items-center gap-2 font-semibold text-white">
                         <span>{u.email}</span>
                         {u.role === 'admin' && (
                           <span className="rounded bg-[#00ff88]/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-[#00ff88]">
-                            ADMIN
+                            ADMIN + PRO
+                          </span>
+                        )}
+                        {activeSessions > 0 && (
+                          <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+                            LOGGED IN ({activeSessions})
                           </span>
                         )}
                       </div>
-                      <div className="font-mono text-zinc-500">
-                        role={u.role} · plan={u.plan_tier}
+                      <div className="font-mono text-[11px] text-zinc-500">
+                        role={u.role} · plan={u.plan_tier} · devices={u.device_count ?? 0}
+                        {u.last_login_at ? ` · seen=${new Date(u.last_login_at).toLocaleString()}` : ''}
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -270,8 +317,20 @@ export const AdminPage: React.FC = () => {
                               : 'border-cyan-500/40 text-cyan-300 hover:border-cyan-400'
                         }`}
                       >
-                        {isSelf ? 'Current Admin' : u.role === 'admin' ? 'Revoke Admin' : 'Make Admin'}
+                        {isSelf ? 'Current Admin' : u.role === 'admin' ? 'Revoke Admin' : 'Make Admin (+ Pro)'}
                       </button>
+                      {!isSelf && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteUser(u)}
+                          title={`Delete user ${u.email}`}
+                          aria-label={`Delete user ${u.email}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2 py-1 font-mono text-[11px] text-red-300 hover:border-red-400"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

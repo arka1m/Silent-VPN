@@ -1,7 +1,52 @@
-const { app, BrowserWindow, Menu, Notification, Tray, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, ipcMain, nativeImage, safeStorage } = require('electron');
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { SilentDesktopEngine } = require('./engine.cjs');
+
+const VAULT_FILE = path.join(os.homedir(), '.silentvpn', 'vault.json');
+
+function readVaultRaw() {
+  try {
+    if (!fs.existsSync(VAULT_FILE)) return { autoLogin: true, lastEmail: '', accounts: [] };
+    const parsed = JSON.parse(fs.readFileSync(VAULT_FILE, 'utf8'));
+    return {
+      autoLogin: parsed.autoLogin !== false,
+      lastEmail: typeof parsed.lastEmail === 'string' ? parsed.lastEmail : '',
+      accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+    };
+  } catch {
+    return { autoLogin: true, lastEmail: '', accounts: [] };
+  }
+}
+
+function writeVaultRaw(data) {
+  fs.mkdirSync(path.dirname(VAULT_FILE), { recursive: true });
+  fs.writeFileSync(VAULT_FILE, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
+}
+
+function loadDecryptedVault() {
+  const raw = readVaultRaw();
+  const canEncrypt = safeStorage.isEncryptionAvailable();
+  const accounts = raw.accounts.map((acc) => {
+    let password = '';
+    if (canEncrypt && acc.cipherB64) {
+      try {
+        password = safeStorage.decryptString(Buffer.from(acc.cipherB64, 'base64'));
+      } catch {
+        password = '';
+      }
+    }
+    return {
+      fullName: acc.fullName || '',
+      email: acc.email || '',
+      planTier: acc.planTier || 'free',
+      password,
+    };
+  });
+  return { autoLogin: raw.autoLogin, lastEmail: raw.lastEmail, accounts };
+}
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.silentvpn.desktop');
@@ -206,6 +251,50 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('engine:publicIp', () => engine.checkPublicIp());
+
+  ipcMain.handle('vault:load', () => loadDecryptedVault());
+  ipcMain.handle('vault:save', (_e, payload) => {
+    const email = String(payload?.email || '').trim().toLowerCase();
+    if (!email) return loadDecryptedVault();
+    const raw = readVaultRaw();
+    const canEncrypt = safeStorage.isEncryptionAvailable();
+    const password = String(payload?.password || '');
+    let cipherB64 = '';
+    if (password && canEncrypt) {
+      cipherB64 = safeStorage.encryptString(password).toString('base64');
+    } else {
+      const existing = raw.accounts.find((a) => String(a.email).toLowerCase() === email);
+      cipherB64 = existing?.cipherB64 || '';
+    }
+    const nextEntry = {
+      fullName: String(payload?.fullName || ''),
+      email,
+      planTier: String(payload?.planTier || 'free'),
+      cipherB64,
+    };
+    const filtered = raw.accounts.filter((a) => String(a.email).toLowerCase() !== email);
+    const nextRaw = {
+      autoLogin: payload?.autoLogin !== undefined ? Boolean(payload.autoLogin) : raw.autoLogin,
+      lastEmail: email,
+      accounts: [nextEntry, ...filtered].slice(0, 5),
+    };
+    writeVaultRaw(nextRaw);
+    return loadDecryptedVault();
+  });
+  ipcMain.handle('vault:setAutoLogin', (_e, enabled) => {
+    const raw = readVaultRaw();
+    raw.autoLogin = Boolean(enabled);
+    writeVaultRaw(raw);
+    return loadDecryptedVault();
+  });
+  ipcMain.handle('vault:remove', (_e, targetEmail) => {
+    const clean = String(targetEmail || '').trim().toLowerCase();
+    const raw = readVaultRaw();
+    raw.accounts = raw.accounts.filter((a) => String(a.email).toLowerCase() !== clean);
+    if (raw.lastEmail === clean) raw.lastEmail = raw.accounts[0]?.email || '';
+    writeVaultRaw(raw);
+    return loadDecryptedVault();
+  });
 });
 
 app.on('before-quit', () => {

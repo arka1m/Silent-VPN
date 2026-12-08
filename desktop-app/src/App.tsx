@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   Cpu,
   Download,
+  Eye,
+  EyeOff,
   Globe,
   HardDrive,
   KeyRound,
@@ -79,6 +81,19 @@ interface DesktopEngineStatus {
   recent_logs: string[];
 }
 
+interface VaultAccount {
+  fullName: string;
+  email: string;
+  planTier: string;
+  password: string;
+}
+
+interface DesktopVault {
+  autoLogin: boolean;
+  lastEmail: string;
+  accounts: VaultAccount[];
+}
+
 interface SilentDesktopBridge {
   getStatus: () => Promise<DesktopEngineStatus>;
   keygen: () => Promise<string>;
@@ -98,6 +113,16 @@ interface SilentDesktopBridge {
   }) => Promise<DesktopEngineStatus>;
   disconnect: () => Promise<DesktopEngineStatus>;
   publicIp: () => Promise<{ public_ip: string; via_tunnel: boolean }>;
+  loadVault: () => Promise<DesktopVault>;
+  saveVault: (payload: {
+    email: string;
+    password?: string;
+    fullName?: string;
+    planTier?: string;
+    autoLogin?: boolean;
+  }) => Promise<DesktopVault>;
+  setAutoLogin: (enabled: boolean) => Promise<DesktopVault>;
+  removeVaultAccount: (email: string) => Promise<DesktopVault>;
   onStatus: (cb: (data: DesktopEngineStatus) => void) => () => void;
 }
 
@@ -184,11 +209,15 @@ export default function App() {
     }
   });
 
-  // Auth form states (strictly blank by default — zero prefilled credentials)
+  // Auth form & OS-vault remembered credentials (blank until user logs in on this device)
   const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [rememberCredentials, setRememberCredentials] = useState(true);
+  const [vaultAccounts, setVaultAccounts] = useState<VaultAccount[]>([]);
+  const [manualSignedOut, setManualSignedOut] = useState(false);
   const [showApiConfig, setShowApiConfig] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -309,22 +338,87 @@ export default function App() {
     return () => clearInterval(timer);
   }, [refreshControlPlane]);
 
+  // Load locally remembered accounts from Windows DPAPI / OS Keychain vault and auto-login if enabled
+  useEffect(() => {
+    if (!bridge || manualSignedOut) return;
+    let cancelled = false;
+    bridge
+      .loadVault()
+      .then(async (vault) => {
+        if (cancelled) return;
+        setVaultAccounts(vault.accounts || []);
+        setRememberCredentials(vault.autoLogin);
+        if (vault.accounts && vault.accounts.length > 0 && !session) {
+          const preferred =
+            vault.accounts.find((a) => a.email === vault.lastEmail) || vault.accounts[0];
+          setAuthMode('login');
+          setEmail(preferred.email);
+          setPassword(preferred.password || '');
+          if (vault.autoLogin && preferred.email && preferred.password) {
+            setAuthBusy(true);
+            try {
+              const data = await apiJson<AuthSession>(apiBaseUrl, '/auth/login', {
+                method: 'POST',
+                body: JSON.stringify({ email: preferred.email, password: preferred.password }),
+              });
+              if (!cancelled) {
+                persistSession(data);
+                setActionMsg(
+                  `Auto-logged in as ${data.user.email} (${data.user.plan_tier.toUpperCase()}).`
+                );
+              }
+            } catch {
+              // Keep prefilled credentials ready for one-click retry
+            } finally {
+              if (!cancelled) setAuthBusy(false);
+            }
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // Run once on launch / API base change unless user explicitly signed out
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bridge, manualSignedOut]);
+
+  const handleSelectSavedAccount = (acc: VaultAccount) => {
+    setAuthMode('login');
+    setAuthError(null);
+    setEmail(acc.email);
+    setPassword(acc.password || '');
+  };
+
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError(null);
     setAuthBusy(true);
     try {
       const path = authMode === 'register' ? '/auth/register' : '/auth/login';
+      const cleanEmail = email.trim().toLowerCase();
       const body =
         authMode === 'register'
-          ? { full_name: fullName.trim() || 'Silent User', email: email.trim(), password }
-          : { email: email.trim(), password };
+          ? { full_name: fullName.trim() || 'Silent User', email: cleanEmail, password }
+          : { email: cleanEmail, password };
       const data = await apiJson<AuthSession>(apiBaseUrl, path, {
         method: 'POST',
         body: JSON.stringify(body),
       });
+      setManualSignedOut(false);
       persistSession(data);
-      setPassword('');
+      if (bridge && rememberCredentials) {
+        const updated = await bridge.saveVault({
+          email: data.user.email,
+          password,
+          fullName: data.user.full_name,
+          planTier: data.user.plan_tier,
+          autoLogin: true,
+        });
+        setVaultAccounts(updated.accounts);
+      } else if (bridge) {
+        await bridge.setAutoLogin(false);
+      }
       setActionMsg(`Welcome, ${data.user.full_name}. Account synced on ${data.user.plan_tier.toUpperCase()} tier.`);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
@@ -337,12 +431,26 @@ export default function App() {
     if (bridge && engine?.tunnel_state === 'connected') {
       await bridge.disconnect();
     }
+    setManualSignedOut(true);
     persistSession(null);
     setDevices([]);
     setSubscription(null);
     setPublicIpInfo(null);
     setActionMsg(null);
     setActionErr(null);
+    if (bridge) {
+      try {
+        const vault = await bridge.loadVault();
+        setVaultAccounts(vault.accounts || []);
+        const preferred =
+          vault.accounts.find((a) => a.email === vault.lastEmail) || vault.accounts[0];
+        if (preferred) {
+          setAuthMode('login');
+          setEmail(preferred.email);
+          setPassword(preferred.password || '');
+        }
+      } catch {}
+    }
   };
 
   const handleInstallXray = async () => {
@@ -574,6 +682,33 @@ export default function App() {
     }
   };
 
+  const handleAdminDeleteUser = async (u: UserProfile) => {
+    if (!session || u.id === session.user.id) return;
+    try {
+      await apiJson(apiBaseUrl, `/admin/users/${u.id}`, { method: 'DELETE' }, session.access_token);
+      setActionMsg(`Removed account ${u.email}.`);
+      refreshControlPlane();
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Failed to remove user.');
+    }
+  };
+
+  const handleAdminCleanupTests = async () => {
+    if (!session) return;
+    try {
+      const res = await apiJson<{ deleted_users: number }>(
+        apiBaseUrl,
+        '/admin/users/cleanup-test-accounts',
+        { method: 'POST' },
+        session.access_token
+      );
+      setActionMsg(`Cleaned up ${res.deleted_users} test account(s).`);
+      refreshControlPlane();
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Cleanup failed.');
+    }
+  };
+
   const selectedServer = useMemo(
     () => servers.find((s) => s.id === selectedServerId) ?? servers[0],
     [servers, selectedServerId]
@@ -712,6 +847,30 @@ export default function App() {
               </button>
             </div>
 
+            {vaultAccounts.length > 0 && (
+              <div className="mb-3 rounded-xl border border-emerald-950/70 bg-[#040706]/90 p-2.5">
+                <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Saved Accounts (1-Click Fill)
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {vaultAccounts.map((acc) => (
+                    <button
+                      key={acc.email}
+                      type="button"
+                      onClick={() => handleSelectSavedAccount(acc)}
+                      className={`rounded-lg border px-2 py-1 text-[11px] font-mono transition ${
+                        email === acc.email
+                          ? 'border-emerald-500/70 bg-emerald-500/15 text-emerald-300'
+                          : 'border-emerald-950/80 bg-[#070d0b] text-zinc-300 hover:border-emerald-700'
+                      }`}
+                    >
+                      {acc.email}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <form onSubmit={handleAuthSubmit} className="space-y-3">
               {authMode === 'register' && (
                 <div>
@@ -741,16 +900,36 @@ export default function App() {
 
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-zinc-400">Password</label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
-                  className="w-full rounded-xl border border-emerald-950/80 bg-[#040706] px-3 py-2 text-sm text-white placeholder-zinc-600 focus:border-emerald-500 focus:outline-none"
-                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Minimum 6 characters"
+                    className="w-full rounded-xl border border-emerald-950/80 bg-[#040706] px-3 py-2 pr-9 text-sm text-white placeholder-zinc-600 focus:border-emerald-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    title={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute inset-y-0 right-2.5 flex items-center text-zinc-400 hover:text-zinc-200"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
+
+              <label className="flex cursor-pointer items-center justify-between text-[11px] text-zinc-400">
+                <span>Save encrypted login &amp; auto-login next time</span>
+                <input
+                  type="checkbox"
+                  checked={rememberCredentials}
+                  onChange={(e) => setRememberCredentials(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-emerald-500"
+                />
+              </label>
 
               {authError && (
                 <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
@@ -1306,8 +1485,18 @@ export default function App() {
                   )}
 
                   <div className="space-y-1.5">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                      User Plan & Admin Grants
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                        User Plan, Sessions &amp; Admin
+                      </span>
+                      {adminUsers.some((u) => /^(e2e_|tunnel_)[^@]*@example\.com$/i.test(u.email)) && (
+                        <button
+                          onClick={handleAdminCleanupTests}
+                          className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300 hover:border-amber-400"
+                        >
+                          Clean Test Users
+                        </button>
+                      )}
                     </div>
                     {adminUsers.map((u) => (
                       <div
@@ -1316,10 +1505,19 @@ export default function App() {
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
-                            <div className="truncate font-semibold text-white">{u.full_name}</div>
-                            <div className="truncate text-[10px] text-zinc-400">{u.email}</div>
+                            <div className="flex items-center gap-1.5 truncate font-semibold text-white">
+                              <span className="truncate">{u.full_name}</span>
+                              {(u.active_sessions ?? 0) > 0 && (
+                                <span className="rounded bg-cyan-500/20 px-1 py-0.5 font-mono text-[9px] text-cyan-300">
+                                  LOGGED IN
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate text-[10px] text-zinc-400">
+                              {u.email} • dev={u.device_count ?? 0}
+                            </div>
                           </div>
-                          <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-bold uppercase text-emerald-300">
+                          <span className="shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-bold uppercase text-emerald-300">
                             {u.role} · {u.plan_tier}
                           </span>
                         </div>
@@ -1335,8 +1533,17 @@ export default function App() {
                             disabled={u.id === session.user.id}
                             className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 py-1 text-[10px] font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
                           >
-                            {u.role === 'admin' ? 'Remove Admin' : 'Make Admin'}
+                            {u.role === 'admin' ? 'Revoke Admin' : 'Make Admin (+Pro)'}
                           </button>
+                          {u.id !== session.user.id && (
+                            <button
+                              onClick={() => handleAdminDeleteUser(u)}
+                              title={`Delete ${u.email}`}
+                              className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[10px] font-semibold text-rose-300 hover:bg-rose-500/20"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}

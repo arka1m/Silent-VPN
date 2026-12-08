@@ -5,12 +5,13 @@ import { SilentLogo } from '../components/SilentLogo';
 import { useAuth } from '../context/AuthContext';
 
 export const LoginPage: React.FC = () => {
-  const [email, setEmail] = useState('');
+  const { login, recentEmails } = useAuth();
+  const [email, setEmail] = useState(() => recentEmails[0] ?? '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { login } = useAuth();
   const navigate = useNavigate();
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -28,7 +29,7 @@ export const LoginPage: React.FC = () => {
 
     setSubmitting(true);
     try {
-      const profile = await login(email.trim(), password);
+      const profile = await login(email.trim(), password, rememberMe);
       navigate(profile.role === 'admin' ? '/admin' : '/dashboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to reach authentication server.');
@@ -48,15 +49,38 @@ export const LoginPage: React.FC = () => {
           </p>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4" noValidate>
+        {recentEmails.length > 0 && (
+          <div className="mb-4">
+            <p className="mb-1.5 text-[11px] font-medium text-zinc-400">Earlier signed-in accounts</p>
+            <div className="flex flex-wrap gap-1.5">
+              {recentEmails.map((saved) => (
+                <button
+                  key={saved}
+                  type="button"
+                  onClick={() => setEmail(saved)}
+                  className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
+                    email === saved
+                      ? 'border-[#00ff88] bg-[#00ff88]/15 text-[#00ff88]'
+                      : 'border-emerald-500/25 bg-[#040706] text-zinc-300 hover:border-emerald-400'
+                  }`}
+                >
+                  {saved}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <form onSubmit={(e) => void handleSubmit(e)} method="post" className="space-y-4" noValidate>
           <div>
             <label htmlFor="login-email" className="block text-xs font-medium text-zinc-300">
               Email Address
             </label>
             <input
               id="login-email"
+              name="email"
               type="email"
-              autoComplete="email"
+              autoComplete="username"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -77,6 +101,7 @@ export const LoginPage: React.FC = () => {
             <div className="relative mt-1.5">
               <input
                 id="login-password"
+                name="password"
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="current-password"
                 required
@@ -95,6 +120,16 @@ export const LoginPage: React.FC = () => {
               </button>
             </div>
           </div>
+
+          <label className="flex cursor-pointer items-center justify-between text-xs text-zinc-300">
+            <span>Stay signed in (Auto-Login on revisit)</span>
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(e) => setRememberMe(e.target.checked)}
+              className="h-4 w-4 accent-[#00ff88]"
+            />
+          </label>
 
           {error && (
             <div className="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">

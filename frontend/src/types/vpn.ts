@@ -69,6 +69,9 @@ export interface UserProfile {
   plan_tier: 'free' | 'premium';
   is_active: boolean;
   created_at: string;
+  active_sessions?: number;
+  device_count?: number;
+  last_login_at?: string | null;
 }
 
 export interface AuthSession {

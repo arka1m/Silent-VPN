@@ -841,3 +841,67 @@ def test_threat_shield_dns_modes_and_pro_gating():
     assert ad_pro.status_code == 200
     assert ad_pro.json()["dns"] == "94.140.14.14"
     assert "dns.adguard-dns.com" in ad_pro.json()["config_text"]
+
+
+def test_admin_delete_user_cleanup_and_active_session_visibility():
+    admin_reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Boss Admin",
+            "email": "bossadmin@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    ).json()
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.email == "bossadmin@example.com").first()
+        u.role = "admin"
+        u.plan_tier = "premium"
+        db.commit()
+    finally:
+        db.close()
+
+    admin_headers = {"Authorization": f"Bearer {admin_reg['access_token']}"}
+
+    # Register a regular user and a leftover e2e_ test account
+    user_reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Mobile Friend",
+            "email": "friend@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    ).json()
+    e2e_reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "E2E Temp",
+            "email": "e2e_9999@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    ).json()
+    assert user_reg["user"]["id"] and e2e_reg["user"]["id"]
+
+    # Admin sees active_sessions >= 1 and last_login_at for logged-in accounts
+    users_res = client.get("/api/v1/admin/users", headers=admin_headers)
+    assert users_res.status_code == 200
+    friend_row = next(r for r in users_res.json() if r["email"] == "friend@example.com")
+    assert friend_row["active_sessions"] >= 1
+    assert friend_row["last_login_at"] is not None
+
+    # Admin cannot delete themselves
+    self_del = client.delete(f"/api/v1/admin/users/{admin_reg['user']['id']}", headers=admin_headers)
+    assert self_del.status_code == 400
+
+    # Admin can delete individual user and bulk cleanup test accounts
+    del_friend = client.delete(f"/api/v1/admin/users/{friend_row['id']}", headers=admin_headers)
+    assert del_friend.status_code == 200
+    assert del_friend.json()["status"] == "deleted"
+
+    cleanup = client.post("/api/v1/admin/users/cleanup-test-accounts", headers=admin_headers)
+    assert cleanup.status_code == 200
+    assert cleanup.json()["deleted_users"] >= 1
+
+    remaining_emails = {r["email"] for r in client.get("/api/v1/admin/users", headers=admin_headers).json()}
+    assert "friend@example.com" not in remaining_emails
+    assert "e2e_9999@example.com" not in remaining_emails

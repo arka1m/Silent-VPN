@@ -41,6 +41,12 @@ class UserPublic(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class AdminUserSummary(UserPublic):
+    active_sessions: int = 0
+    device_count: int = 0
+    last_login_at: datetime | None = None
+
+
 class AuthTokensResponse(BaseModel):
     access_token: str
     refresh_token: str

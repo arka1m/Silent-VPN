@@ -1,13 +1,15 @@
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 from app.api.deps import record_audit_log, require_admin
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.models.entities import AuditLog, Device, DownloadEvent, SupportTicket, User, VpnServer
+from app.models.entities import AuditLog, Device, DownloadEvent, RefreshToken, SupportTicket, User, VpnServer
 from app.schemas.api import (
     AdminOverviewResponse,
     AdminServerProvisionRequest,
+    AdminUserSummary,
     AuditLogPublic,
     DevicePublic,
     ServerPublic,
@@ -92,13 +94,115 @@ def admin_overview(
     )
 
 
-@router.get("/users", response_model=list[UserPublic])
+@router.get("/users", response_model=list[AdminUserSummary])
 def admin_list_users(
     _admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
-) -> list[UserPublic]:
+) -> list[AdminUserSummary]:
+    now = datetime.now(timezone.utc)
     rows = db.scalars(select(User).order_by(User.created_at.desc())).all()
-    return [UserPublic.model_validate(r) for r in rows]
+
+    tok_rows = db.execute(
+        select(RefreshToken.user_id, RefreshToken.expires_at, RefreshToken.created_at).where(
+            RefreshToken.revoked.is_(False)
+        )
+    ).all()
+    sess_map: dict[int, tuple[int, datetime | None]] = {}
+    for uid, exp, created in tok_rows:
+        exp_utc = exp if exp.tzinfo is not None else exp.replace(tzinfo=timezone.utc)
+        created_utc = created if (created is None or created.tzinfo is not None) else created.replace(tzinfo=timezone.utc)
+        cnt, prev_dt = sess_map.get(int(uid), (0, None))
+        if exp_utc > now:
+            cnt += 1
+        if created_utc is not None and (prev_dt is None or created_utc > prev_dt):
+            prev_dt = created_utc
+        sess_map[int(uid)] = (cnt, prev_dt)
+
+    dev_rows = db.execute(
+        select(Device.user_id, func.count())
+        .where(Device.is_revoked.is_(False))
+        .group_by(Device.user_id)
+    ).all()
+    dev_map = {int(uid): int(cnt or 0) for uid, cnt in dev_rows}
+
+    summaries: list[AdminUserSummary] = []
+    for u in rows:
+        active_sess, last_dt = sess_map.get(u.id, (0, None))
+        base = UserPublic.model_validate(u).model_dump()
+        summaries.append(
+            AdminUserSummary(
+                **base,
+                active_sessions=active_sess,
+                device_count=dev_map.get(u.id, 0),
+                last_login_at=last_dt,
+            )
+        )
+    return summaries
+
+
+@router.delete("/users/{user_id}", status_code=status.HTTP_200_OK)
+def admin_delete_user(
+    user_id: int,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    if user.id == admin.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot delete your own active administrator account.",
+        )
+
+    deleted_email = user.email
+    db.delete(user)
+    record_audit_log(
+        db,
+        actor=admin,
+        action="ADMIN_DELETE_USER",
+        target_type="user",
+        target_id=str(user_id),
+        detail=f"email={deleted_email}",
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {"status": "deleted", "user_id": user_id, "email": deleted_email}
+
+
+@router.post("/users/cleanup-test-accounts", status_code=status.HTTP_200_OK)
+def admin_cleanup_test_accounts(
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    candidates = db.scalars(
+        select(User).where(
+            and_(
+                User.id != admin.id,
+                User.role != "admin",
+                or_(
+                    User.email.like("e2e_%@example.com"),
+                    User.email.like("tunnel_%@example.com"),
+                ),
+            )
+        )
+    ).all()
+    count = len(candidates)
+    for u in candidates:
+        db.delete(u)
+    record_audit_log(
+        db,
+        actor=admin,
+        action="ADMIN_CLEANUP_TEST_USERS",
+        target_type="user",
+        target_id="bulk",
+        detail=f"deleted={count}",
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {"deleted_users": count}
 
 
 @router.post("/users/{user_id}/plan", response_model=UserPublic)
