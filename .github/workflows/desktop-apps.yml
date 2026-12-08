@@ -16,7 +16,7 @@ permissions:
   contents: write
 
 jobs:
-  build-desktop:
+  build-win-linux:
     strategy:
       fail-fast: false
       matrix:
@@ -24,9 +24,6 @@ jobs:
           - os: windows-latest
             script: pack:win
             artifact_file: desktop-app/release/Silent-VPN-Windows.exe
-          - os: macos-latest
-            script: pack:mac
-            artifact_file: desktop-app/release/Silent-VPN-macOS.dmg
           - os: ubuntu-latest
             script: pack:linux
             artifact_file: desktop-app/release/Silent-VPN-Linux.AppImage
@@ -63,25 +60,51 @@ jobs:
           path: ${{ matrix.artifact_file }}
           retention-days: 30
 
-  publish-release:
-    needs: build-desktop
+  publish-win-linux:
+    needs: build-win-linux
     runs-on: ubuntu-latest
     steps:
-      - name: Download all OS installers
+      - name: Download Windows & Linux installers
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
 
-      - name: List release assets
-        run: ls -lh release-assets
-
-      - name: Publish rolling Desktop Release
+      - name: Publish Windows & Linux to rolling Desktop Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: desktop-latest
           name: SILENT VPN Desktop Apps (Windows, macOS, Linux)
           files: |
             release-assets/Silent-VPN-Windows.exe
-            release-assets/Silent-VPN-macOS.dmg
             release-assets/Silent-VPN-Linux.AppImage
+
+  build-and-publish-mac:
+    needs: publish-win-linux
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install desktop app dependencies
+        working-directory: desktop-app
+        run: npm install
+
+      - name: Build native macOS DMG
+        working-directory: desktop-app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1' }}
+        run: npm run pack:mac
+
+      - name: Publish macOS DMG to rolling Desktop Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: desktop-latest
+          name: SILENT VPN Desktop Apps (Windows, macOS, Linux)
+          files: desktop-app/release/Silent-VPN-macOS.dmg
