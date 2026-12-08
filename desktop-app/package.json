@@ -44,6 +44,7 @@
     ],
     "win": {
       "icon": "build/icon.png",
+      "requestedExecutionLevel": "highestAvailable",
       "target": [
         {
           "target": "portable",

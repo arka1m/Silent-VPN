@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('silentDesktop', {
   keygen: () => ipcRenderer.invoke('engine:keygen'),
   hasKey: (pubKey) => ipcRenderer.invoke('engine:hasKey', pubKey),
   installXray: () => ipcRenderer.invoke('engine:installXray'),
+  installTun: () => ipcRenderer.invoke('engine:installTun'),
+  relaunchAdmin: () => ipcRenderer.invoke('engine:relaunchAdmin'),
   connect: (payload) => ipcRenderer.invoke('engine:connect', payload),
   disconnect: () => ipcRenderer.invoke('engine:disconnect'),
   publicIp: () => ipcRenderer.invoke('engine:publicIp'),

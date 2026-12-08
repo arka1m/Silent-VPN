@@ -43,7 +43,12 @@ declare const __SILENT_DEFAULT_API__: string;
 interface DesktopEngineStatus {
   daemon_online: boolean;
   platform: string;
+  is_admin: boolean;
   tunnel_state: 'disconnected' | 'connected';
+  tun_active: boolean;
+  tun_interface_connected: boolean;
+  tun_available: boolean;
+  conflicting_vpns: string[];
   active_device_id: number | null;
   active_server_id: string | null;
   active_transport: TransportMode | null;
@@ -55,10 +60,17 @@ interface DesktopEngineStatus {
   system_proxy_enabled: boolean;
   installed_binaries: {
     xray: string | null;
+    singbox: string | null;
+    wintun: boolean;
     sslocal: string | null;
     wg: string | null;
   };
   installer: {
+    state: 'idle' | 'downloading' | 'extracting' | 'ready' | 'error';
+    percent: number;
+    message: string;
+  };
+  tun_installer: {
     state: 'idle' | 'downloading' | 'extracting' | 'ready' | 'error';
     percent: number;
     message: string;
@@ -72,6 +84,8 @@ interface SilentDesktopBridge {
   keygen: () => Promise<string>;
   hasKey: (pubKey: string) => Promise<boolean>;
   installXray: () => Promise<DesktopEngineStatus>;
+  installTun: () => Promise<DesktopEngineStatus>;
+  relaunchAdmin: () => Promise<boolean>;
   connect: (payload: {
     apiBaseUrl: string;
     accessToken: string;
@@ -80,6 +94,7 @@ interface SilentDesktopBridge {
     transportMode: TransportMode;
     dnsMode: DnsProtectionMode;
     routeSystemProxy: boolean;
+    tunnelMode: 'tun' | 'proxy';
   }) => Promise<DesktopEngineStatus>;
   disconnect: () => Promise<DesktopEngineStatus>;
   publicIp: () => Promise<{ public_ip: string; via_tunnel: boolean }>;
@@ -191,7 +206,8 @@ export default function App() {
   // Tunnel & engine preferences
   const [engine, setEngine] = useState<DesktopEngineStatus | null>(null);
   const [transportMode, setTransportMode] = useState<TransportMode>('vless-reality');
-  const [dnsMode, setDnsMode] = useState<DnsProtectionMode>('adblock');
+  const [dnsMode, setDnsMode] = useState<DnsProtectionMode>('malware');
+  const [tunnelMode, setTunnelMode] = useState<'tun' | 'proxy'>('tun');
   const [routeSystemProxy, setRouteSystemProxy] = useState(true);
   const [connecting, setConnecting] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
@@ -332,7 +348,7 @@ export default function App() {
   const handleInstallXray = async () => {
     if (!bridge) return;
     setActionErr(null);
-    setActionMsg('Downloading verified Xray-core v25.3.6 binary...');
+    setActionMsg('Downloading verified Xray-core binary...');
     try {
       const st = await bridge.installXray();
       setEngine(st);
@@ -342,6 +358,25 @@ export default function App() {
     }
   };
 
+  const handleInstallTun = async () => {
+    if (!bridge) return;
+    setActionErr(null);
+    setActionMsg('Downloading sing-box + Wintun adapter driver...');
+    try {
+      const st = await bridge.installTun();
+      setEngine(st);
+      setActionMsg('Windows Wi-Fi TUN engine installed inside ~/.silentvpn/bin.');
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Failed to install TUN engine.');
+    }
+  };
+
+  const handleRelaunchAdmin = async () => {
+    if (!bridge) return;
+    setActionErr(null);
+    await bridge.relaunchAdmin();
+  };
+
   const handleConnect = async (overrideServerId?: string) => {
     if (!bridge || !session) return;
     setActionErr(null);
@@ -349,11 +384,20 @@ export default function App() {
     setConnecting(true);
 
     try {
-      // 1. Ensure Xray binary exists
+      // 1. Ensure Xray binary (+ TUN engine if selected) exists
       const curStatus = await bridge.getStatus();
       if (!curStatus.installed_binaries.xray) {
         setActionMsg('First-time setup: downloading Xray-core encryption engine...');
         await bridge.installXray();
+      }
+
+      const activeMode: 'tun' | 'proxy' =
+        tunnelMode === 'tun' && curStatus.is_admin ? 'tun' : 'proxy';
+      if (tunnelMode === 'tun' && !curStatus.is_admin) {
+        setActionMsg('Running without Admin rights — connecting in Browser System Proxy mode (click "Enable Admin Wi-Fi TUN" for full Wi-Fi adapter)...');
+      } else if (activeMode === 'tun' && (!curStatus.installed_binaries.singbox || !curStatus.installed_binaries.wintun)) {
+        setActionMsg('Downloading Wi-Fi TUN virtual adapter engine (sing-box + Wintun)...');
+        await bridge.installTun();
       }
 
       // 2. Pick target server
@@ -390,6 +434,13 @@ export default function App() {
       }
 
       setSelectedServerId(targetServer.id);
+      const effectiveDns: DnsProtectionMode =
+        session.user.plan_tier !== 'premium' && dnsMode === 'adblock' ? 'malware' : dnsMode;
+      const effectiveTransport: TransportMode =
+        session.user.plan_tier !== 'premium' && transportMode === 'wireguard-over-tls443'
+          ? 'vless-reality'
+          : transportMode;
+
       setActionMsg(`Provisioning encrypted key for ${targetServer.city}...`);
 
       // 3. Reuse matching local key device or provision fresh one (free plan auto-rotation)
@@ -432,26 +483,33 @@ export default function App() {
               server_id: targetServer.id,
               device_name: `Desktop-${targetServer.countryCode}`,
               platform: osLabel,
-              transport_mode: transportMode,
+              transport_mode: effectiveTransport,
               public_key: pubKey,
             }),
           },
           session.access_token
         );
+        setActionMsg(`Syncing key with ${targetServer.city} exit node...`);
+        await new Promise((r) => setTimeout(r, 2500));
       }
 
-      setActionMsg(`Establishing ${transportMode.toUpperCase()} tunnel to ${targetServer.city}...`);
+      setActionMsg(`Establishing ${effectiveTransport.toUpperCase()} (${activeMode === 'tun' ? 'Wi-Fi TUN' : 'Proxy'}) to ${targetServer.city}...`);
       const nextStatus = await bridge.connect({
         apiBaseUrl,
         accessToken: session.access_token,
         deviceId: activeDev.id,
         devicePublicKey: activeDev.public_key,
-        transportMode,
-        dnsMode,
+        transportMode: effectiveTransport,
+        dnsMode: effectiveDns,
         routeSystemProxy,
+        tunnelMode: activeMode,
       });
       setEngine(nextStatus);
-      setActionMsg(`Protected via ${targetServer.city} (${targetServer.id})!`);
+      setActionMsg(
+        nextStatus.tun_active
+          ? `Protected via ${targetServer.city} (${targetServer.id}) • SilentVPN Wi-Fi TUN Active!`
+          : `Protected via ${targetServer.city} (${targetServer.id}) • Browser System Proxy Active`
+      );
       refreshControlPlane();
     } catch (err) {
       setActionErr(err instanceof Error ? err.message : 'Connection failed.');
@@ -820,14 +878,32 @@ export default function App() {
                       <span className="font-mono font-semibold text-emerald-300">{engine?.assigned_ip}</span>
                     </div>
                     <div className="rounded-lg bg-[#040706]/80 px-2.5 py-1.5">
-                      <span className="block text-zinc-500">System Proxy</span>
-                      <span className="font-mono font-semibold text-zinc-200">
-                        {engine?.system_proxy_enabled ? '127.0.0.1:10809' : 'Manual Only'}
+                      <span className="block text-zinc-500">Adapter / Route</span>
+                      <span className="font-mono font-semibold text-emerald-300">
+                        {engine?.tun_active
+                          ? engine?.tun_interface_connected
+                            ? 'Wi-Fi TUN: SilentVPN'
+                            : 'TUN Starting...'
+                          : engine?.system_proxy_enabled
+                            ? 'Proxy 127.0.0.1:10809'
+                            : 'Manual SOCKS5'}
                       </span>
                     </div>
+                    {engine?.active_server_id === 'local-dev-01' && (
+                      <div className="col-span-2 rounded-lg border border-cyan-500/25 bg-cyan-500/10 px-2.5 py-1.5 text-[10px] text-cyan-200">
+                        Connected to Local Dev Node (127.0.0.1:19443). Real VLESS-REALITY encryption runs locally; deploy a remote Ubuntu VPS exit node to change your public IP location.
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
+
+              {/* Conflicting Third-Party VPN Warning (e.g. AmneziaVPN) */}
+              {engine && engine.conflicting_vpns.length > 0 && (
+                <div className="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                  <strong>Conflicting VPN Active:</strong> {engine.conflicting_vpns.join(', ')} is currently connected in Windows Wi-Fi and may intercept routes. Disconnect it before connecting SilentVPN TUN.
+                </div>
+              )}
 
               {/* Xray Engine One-Click Auto Installer Banner if Missing */}
               {engine && !engine.installed_binaries.xray && (
@@ -862,7 +938,53 @@ export default function App() {
                 </div>
               )}
 
-              {/* Quick Options Bar (Protocol, DNS, System Proxy) */}
+              {/* Wi-Fi TUN Virtual Adapter Banner (Elevation + Driver Check) */}
+              {engine && tunnelMode === 'tun' && (!engine.is_admin || !engine.installed_binaries.singbox || !engine.installed_binaries.wintun) && (
+                <div className="mt-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-emerald-200">
+                        {!engine.is_admin ? 'Admin Required for Wi-Fi TUN Adapter' : 'Wi-Fi TUN Driver Setup'}
+                      </p>
+                      <p className="text-[10px] text-zinc-300">
+                        {!engine.is_admin
+                          ? 'Enables "SilentVPN Connected" in Windows Wi-Fi & routes all apps.'
+                          : 'Installs sing-box + Wintun driver into ~/.silentvpn/bin.'}
+                      </p>
+                    </div>
+                    {!engine.is_admin ? (
+                      <button
+                        onClick={handleRelaunchAdmin}
+                        className="shrink-0 rounded-lg bg-emerald-400 px-2.5 py-1.5 text-[11px] font-bold text-zinc-950 hover:bg-emerald-300"
+                      >
+                        Enable Admin
+                      </button>
+                    ) : (
+                      <button
+                        onClick={handleInstallTun}
+                        disabled={engine.tun_installer.state === 'downloading' || engine.tun_installer.state === 'extracting'}
+                        className="flex shrink-0 items-center gap-1 rounded-lg bg-emerald-400 px-2.5 py-1.5 text-[11px] font-bold text-zinc-950 hover:bg-emerald-300 disabled:opacity-60"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Install TUN
+                      </button>
+                    )}
+                  </div>
+                  {engine.tun_installer.state !== 'idle' && (
+                    <div className="mt-2">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-900">
+                        <div
+                          className="h-full bg-emerald-400 transition-all"
+                          style={{ width: `${engine.tun_installer.percent || 10}%` }}
+                        />
+                      </div>
+                      <p className="mt-1 text-[10px] text-emerald-200">{engine.tun_installer.message}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Quick Options Bar (Mode, Protocol, DNS) */}
               <div className="mt-3 grid grid-cols-2 gap-2">
                 <div>
                   <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
@@ -874,10 +996,12 @@ export default function App() {
                     disabled={isConnected}
                     className="w-full rounded-lg border border-emerald-950/70 bg-[#040706] px-2 py-1.5 text-xs text-zinc-200 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
                   >
-                    <option value="vless-reality">VLESS-REALITY (TLS 443)</option>
-                    <option value="wireguard-over-tls443">WireGuard-TLS 443</option>
+                    <option value="vless-reality">VLESS-REALITY (TCP 443)</option>
+                    <option value="wireguard-over-tls443">
+                      WireGuard-TLS 443 {session.user.plan_tier !== 'premium' ? '(Pro)' : ''}
+                    </option>
                     <option value="shadowsocks-2022">Shadowsocks 2022</option>
-                    <option value="wireguard">Native WireGuard</option>
+                    <option value="wireguard">Native WireGuard (.conf)</option>
                   </select>
                 </div>
 
@@ -891,23 +1015,54 @@ export default function App() {
                     disabled={isConnected}
                     className="w-full rounded-lg border border-emerald-950/70 bg-[#040706] px-2 py-1.5 text-xs text-zinc-200 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
                   >
-                    <option value="adblock">Ad + Tracker Block</option>
-                    <option value="malware">Malware Guard</option>
+                    <option value="malware">Malware Guard (Free)</option>
                     <option value="standard">Standard Zero-Log</option>
+                    <option value="adblock">
+                      Ad + Tracker {session.user.plan_tier !== 'premium' ? '(Pro)' : ''}
+                    </option>
                   </select>
                 </div>
               </div>
 
-              <label className="mt-2.5 flex cursor-pointer items-center justify-between rounded-lg border border-emerald-950/60 bg-[#040706]/80 px-2.5 py-1.5 text-xs">
-                <span className="text-zinc-300">Route OS browser traffic automatically</span>
-                <input
-                  type="checkbox"
-                  checked={routeSystemProxy}
-                  onChange={(e) => setRouteSystemProxy(e.target.checked)}
+              <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
                   disabled={isConnected}
-                  className="h-3.5 w-3.5 accent-emerald-500"
-                />
-              </label>
+                  onClick={() => setTunnelMode('tun')}
+                  className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-50 ${
+                    tunnelMode === 'tun'
+                      ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                      : 'border-emerald-950/60 bg-[#040706] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Wi-Fi TUN Adapter
+                </button>
+                <button
+                  type="button"
+                  disabled={isConnected}
+                  onClick={() => setTunnelMode('proxy')}
+                  className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-50 ${
+                    tunnelMode === 'proxy'
+                      ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                      : 'border-emerald-950/60 bg-[#040706] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Browser System Proxy
+                </button>
+              </div>
+
+              {tunnelMode === 'proxy' && (
+                <label className="mt-2 flex cursor-pointer items-center justify-between rounded-lg border border-emerald-950/60 bg-[#040706]/80 px-2.5 py-1.5 text-xs">
+                  <span className="text-zinc-300">Route OS browser traffic automatically</span>
+                  <input
+                    type="checkbox"
+                    checked={routeSystemProxy}
+                    onChange={(e) => setRouteSystemProxy(e.target.checked)}
+                    disabled={isConnected}
+                    className="h-3.5 w-3.5 accent-emerald-500"
+                  />
+                </label>
+              )}
 
               {actionErr && (
                 <div className="mt-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">

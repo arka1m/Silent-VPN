@@ -211,7 +211,7 @@ def main() -> None:
             except Exception as exc:
                 print(f"[local-exit-node] warning: {exc}", flush=True)
 
-            time.sleep(8)
+            time.sleep(2)
     finally:
         if proc is not None and proc.poll() is None:
             proc.terminate()

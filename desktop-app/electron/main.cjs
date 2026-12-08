@@ -1,19 +1,99 @@
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, ipcMain, nativeImage } = require('electron');
+const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { SilentDesktopEngine } = require('./engine.cjs');
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.silentvpn.desktop');
+}
 
 const engine = new SilentDesktopEngine();
 let mainWindow = null;
 let tray = null;
+let trayIcon = null;
 let isQuitting = false;
+
+function showOsNotification(title, body) {
+  try {
+    const iconPath = path.join(__dirname, '..', 'build', 'icon.png');
+    if (Notification.isSupported()) {
+      new Notification({ title, body, icon: iconPath, silent: false }).show();
+    }
+    if (process.platform === 'win32' && tray && trayIcon) {
+      tray.displayBalloon({
+        icon: trayIcon,
+        iconType: 'custom',
+        title,
+        content: body,
+      });
+    }
+  } catch {
+    // Do not crash on restricted desktop notification environments
+  }
+}
+
+function updateTray(st) {
+  if (!tray) return;
+  const connected = st?.tunnel_state === 'connected';
+  const modeText = st?.tun_active ? 'Wi-Fi TUN (SilentVPN)' : 'System Proxy';
+  tray.setToolTip(
+    connected
+      ? `SILENT VPN — Protected via ${st.active_server_id} (${modeText})`
+      : 'SILENT VPN — Stay Private. Stay Silent.'
+  );
+  const menu = Menu.buildFromTemplate([
+    {
+      label: connected
+        ? `Connected: ${st.active_server_id} (${modeText})`
+        : 'Status: Disconnected',
+      enabled: false,
+    },
+    { type: 'separator' },
+    {
+      label: 'Open SILENT VPN',
+      click: () => {
+        if (mainWindow) {
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      },
+    },
+    {
+      label: 'Disconnect Tunnel',
+      enabled: connected,
+      click: () => {
+        const wasConnected = engine.getStatus().tunnel_state === 'connected';
+        const next = engine.disconnect();
+        updateTray(next);
+        mainWindow?.webContents.send('engine:status', next);
+        if (wasConnected) {
+          showOsNotification(
+            'SILENT VPN Disconnected',
+            'Encrypted tunnel closed and network routes restored.'
+          );
+        }
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit SILENT VPN',
+      click: () => {
+        isQuitting = true;
+        engine.disconnect();
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
 
 function createWindow() {
   const iconPath = path.join(__dirname, '..', 'build', 'icon.png');
   mainWindow = new BrowserWindow({
-    width: 1220,
-    height: 780,
+    width: 1240,
+    height: 800,
     minWidth: 980,
-    minHeight: 660,
+    minHeight: 680,
     title: 'SILENT VPN',
     backgroundColor: '#040706',
     icon: iconPath,
@@ -42,37 +122,9 @@ function createWindow() {
 
 function setupTray() {
   const iconPath = path.join(__dirname, '..', 'build', 'icon.png');
-  const img = nativeImage.createFromPath(iconPath);
-  tray = new Tray(img.resize({ width: 16, height: 16 }));
-  tray.setToolTip('SILENT VPN — Stay Private. Stay Silent.');
-  const menu = Menu.buildFromTemplate([
-    {
-      label: 'Open SILENT VPN',
-      click: () => {
-        if (mainWindow) {
-          mainWindow.show();
-          mainWindow.focus();
-        }
-      },
-    },
-    {
-      label: 'Disconnect Tunnel',
-      click: () => {
-        const st = engine.disconnect();
-        mainWindow?.webContents.send('engine:status', st);
-      },
-    },
-    { type: 'separator' },
-    {
-      label: 'Quit SILENT VPN',
-      click: () => {
-        isQuitting = true;
-        engine.disconnect();
-        app.quit();
-      },
-    },
-  ]);
-  tray.setContextMenu(menu);
+  trayIcon = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
+  tray = new Tray(trayIcon);
+  updateTray(engine.getStatus());
   tray.on('double-click', () => {
     mainWindow?.show();
     mainWindow?.focus();
@@ -81,6 +133,7 @@ function setupTray() {
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
+  engine.recoverOrphanedWinProxy();
   createWindow();
   setupTray();
 
@@ -88,10 +141,70 @@ app.whenReady().then(() => {
   ipcMain.handle('engine:keygen', () => engine.generateKeypair());
   ipcMain.handle('engine:hasKey', (_e, pubKey) => engine.hasLocalPrivateKey(pubKey));
   ipcMain.handle('engine:installXray', () =>
-    engine.installXray((st) => mainWindow?.webContents.send('engine:status', st))
+    engine.installXray((st) => {
+      mainWindow?.webContents.send('engine:status', st);
+    })
   );
-  ipcMain.handle('engine:connect', (_e, payload) => engine.connect(payload));
-  ipcMain.handle('engine:disconnect', () => engine.disconnect());
+  ipcMain.handle('engine:installTun', () =>
+    engine.installTun((st) => {
+      mainWindow?.webContents.send('engine:status', st);
+    })
+  );
+  ipcMain.handle('engine:relaunchAdmin', () => {
+    if (process.platform !== 'win32') return false;
+    engine.disconnect();
+    const psCmd = `Start-Process -FilePath '${process.execPath.replace(/'/g, "''")}' -Verb RunAs`;
+    spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    }).unref();
+    isQuitting = true;
+    setTimeout(() => app.exit(0), 250);
+    return true;
+  });
+
+  ipcMain.handle('engine:connect', async (_e, payload) => {
+    try {
+      const st = await engine.connect(payload);
+      updateTray(st);
+      mainWindow?.webContents.send('engine:status', st);
+      const modeDesc = st.tun_active
+        ? 'Wi-Fi TUN Adapter (SilentVPN) active'
+        : st.system_proxy_enabled
+          ? 'System HTTP Proxy (127.0.0.1:10809) active'
+          : 'Local SOCKS5/HTTP tunnel active';
+      showOsNotification(
+        `SILENT VPN Connected • ${st.active_server_id}`,
+        `${String(st.active_transport || '').toUpperCase()} • ${modeDesc}`
+      );
+      return st;
+    } catch (err) {
+      const st = engine.getStatus();
+      updateTray(st);
+      mainWindow?.webContents.send('engine:status', st);
+      showOsNotification(
+        'SILENT VPN Connection Notice',
+        err instanceof Error ? err.message : String(err)
+      );
+      throw err;
+    }
+  });
+
+  ipcMain.handle('engine:disconnect', () => {
+    const wasConnected = engine.getStatus().tunnel_state === 'connected';
+    const st = engine.disconnect();
+    updateTray(st);
+    mainWindow?.webContents.send('engine:status', st);
+    if (wasConnected) {
+      showOsNotification(
+        'SILENT VPN Disconnected',
+        'Encrypted tunnel stopped and network settings restored.'
+      );
+    }
+    return st;
+  });
+
   ipcMain.handle('engine:publicIp', () => engine.checkPublicIp());
 });
 

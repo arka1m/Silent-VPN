@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const tls = require('node:tls');
@@ -33,12 +34,120 @@ function findExecutable(name) {
     const candidate = path.join(dir, exe);
     if (fs.existsSync(candidate)) return candidate;
   }
+  if (isWin && name === 'wireguard') {
+    const pf = 'C:\\Program Files\\WireGuard\\wireguard.exe';
+    if (fs.existsSync(pf)) return pf;
+  }
   return null;
+}
+
+function hasWintunDll() {
+  if (process.platform !== 'win32') return true;
+  return fs.existsSync(path.join(BIN_DIR, 'wintun.dll'));
+}
+
+function isElevated() {
+  try {
+    if (process.platform === 'win32') {
+      execFileSync('net.exe', ['session'], { stdio: 'ignore', windowsHide: true });
+      return true;
+    }
+    return typeof process.getuid === 'function' && process.getuid() === 0;
+  } catch {
+    return false;
+  }
+}
+
+function inspectWindowsInterfaces() {
+  if (process.platform !== 'win32') {
+    return { silentConnected: false, conflictingVpns: [] };
+  }
+  try {
+    const out = execFileSync('netsh', ['interface', 'show', 'interface'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    let silentConnected = false;
+    const conflictingVpns = [];
+    for (const rawLine of out.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('Admin State') || line.startsWith('---')) continue;
+      // Columns: Admin State | State | Type | Interface Name
+      const m = line.match(/^(Enabled|Disabled)\s+(Connected|Disconnected)\s+\S+\s+(.+)$/i);
+      if (!m) continue;
+      const connected = m[2].toLowerCase() === 'connected';
+      const iface = m[3].trim();
+      if (!connected) continue;
+      if (iface.toLowerCase() === 'silentvpn') {
+        silentConnected = true;
+      } else if (/amnezia|proton|nord|wireguard|openvpn|mullvad|windscribe|tailscale|clash|sing-box|nekoray/i.test(iface)) {
+        conflictingVpns.push(iface);
+      }
+    }
+    return { silentConnected, conflictingVpns };
+  } catch {
+    return { silentConnected: false, conflictingVpns: [] };
+  }
+}
+
+function downloadFileWithProgress(srcUrl, dest, onBytes, redirects = 0) {
+  return new Promise((resolve, reject) => {
+    if (redirects > 6) return reject(new Error('Too many redirects'));
+    const client = srcUrl.startsWith('https:') ? https : http;
+    const req = client.get(
+      srcUrl,
+      { headers: { 'User-Agent': 'SILENT-VPN-Desktop/1.2' }, timeout: 25000 },
+      (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, srcUrl).toString();
+          return resolve(downloadFileWithProgress(nextUrl, dest, onBytes, redirects + 1));
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          return reject(new Error(`HTTP ${res.statusCode} downloading ${path.basename(dest)}`));
+        }
+        const total = parseInt(res.headers['content-length'] || '0', 10);
+        let received = 0;
+        const file = fs.createWriteStream(dest);
+        res.on('data', (chunk) => {
+          received += chunk.length;
+          onBytes?.(received, total);
+        });
+        res.pipe(file);
+        file.on('finish', () => file.close(resolve));
+        file.on('error', reject);
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('Download timed out'));
+    });
+    req.on('error', reject);
+  });
+}
+
+function fetchJson(srcUrl) {
+  return new Promise((resolve, reject) => {
+    https
+      .get(srcUrl, { headers: { 'User-Agent': 'SILENT-VPN-Desktop/1.2' }, timeout: 12000 }, (res) => {
+        let data = '';
+        res.on('data', (d) => (data += d));
+        res.on('end', () => {
+          try {
+            resolve(JSON.parse(data));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      })
+      .on('error', reject);
+  });
 }
 
 class SilentDesktopEngine {
   constructor() {
     this.proc = null;
+    this.tunProc = null;
     this.state = 'disconnected';
     this.activeDeviceId = null;
     this.activeServerId = null;
@@ -47,40 +156,94 @@ class SilentDesktopEngine {
     this.assignedIp = null;
     this.connectedAt = null;
     this.systemProxyEnabled = false;
+    this.tunActive = false;
     this.savedWinProxy = null;
     this.installer = { state: 'idle', percent: 0, message: '' };
+    this.tunInstaller = { state: 'idle', percent: 0, message: '' };
     this.lastError = null;
     this.logs = [];
   }
 
+  recoverOrphanedWinProxy() {
+    if (process.platform !== 'win32' || this.state === 'connected') return;
+    try {
+      const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+      const outEn = execFileSync('reg.exe', ['query', key, '/v', 'ProxyEnable'], { encoding: 'utf8', windowsHide: true });
+      const outSrv = execFileSync('reg.exe', ['query', key, '/v', 'ProxyServer'], { encoding: 'utf8', windowsHide: true });
+      const enabled = /ProxyEnable\s+REG_DWORD\s+0x1\b/i.test(outEn);
+      const isOurs = /ProxyServer\s+REG_SZ\s+127\.0\.0\.1:10809\b/i.test(outSrv);
+      if (!enabled || !isOurs) return;
+      const probe = net.createConnection({ host: '127.0.0.1', port: 10809 });
+      probe.setTimeout(600);
+      probe.on('connect', () => probe.destroy());
+      probe.on('error', () => {
+        try {
+          execFileSync('reg.exe', ['add', key, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', '0', '/f'], { windowsHide: true });
+          this.log('[proxy] cleared orphaned 127.0.0.1:10809 system proxy from prior session');
+        } catch {}
+      });
+      probe.on('timeout', () => probe.destroy(new Error('timeout')));
+    } catch {}
+  }
+
+  _cleanupOrphanedClientCores() {
+    if (process.platform !== 'win32') return;
+    try {
+      const ps = `Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'xray.exe' -or $_.Name -eq 'sing-box.exe') -and $_.CommandLine -like '*desktop-dev*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+      execFileSync('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], { windowsHide: true, timeout: 4000 });
+    } catch {}
+  }
+
   log(line) {
     this.logs.push(line);
-    if (this.logs.length > 50) this.logs.shift();
+    if (this.logs.length > 60) this.logs.shift();
   }
 
   getStatus() {
     if (this.proc && this.proc.exitCode !== null) {
-      this.log(`[engine] transport exited with code ${this.proc.exitCode}`);
+      this.log(`[engine] core transport exited with code ${this.proc.exitCode}`);
       this.proc = null;
-      this.state = 'disconnected';
-      this.disableSystemProxy();
+      this.disconnect();
     }
+    if (this.tunProc && this.tunProc.exitCode !== null) {
+      this.log(`[tun] SilentVPN TUN exited with code ${this.tunProc.exitCode}`);
+      this.tunProc = null;
+      this.tunActive = false;
+    }
+
     const xrayPath = findExecutable('xray');
+    const singboxPath = findExecutable('sing-box');
+    const wintunReady = hasWintunDll();
+    const elevated = isElevated();
+    const ifaces = inspectWindowsInterfaces();
+
     return {
       daemon_online: true,
       platform: process.platform,
+      is_admin: elevated,
       tunnel_state: this.state,
+      tun_active: this.tunActive,
+      tun_interface_connected: ifaces.silentConnected,
+      tun_available: Boolean(singboxPath && wintunReady && elevated),
+      conflicting_vpns: ifaces.conflictingVpns,
       active_device_id: this.activeDeviceId,
       active_server_id: this.activeServerId,
       active_transport: this.activeTransport,
       endpoint: this.endpoint,
       assigned_ip: this.assignedIp,
       uptime_seconds: this.state === 'connected' && this.connectedAt ? Math.floor((Date.now() - this.connectedAt) / 1000) : 0,
-      socks_proxy: this.state === 'connected' && (this.activeTransport === 'vless-reality' || this.activeTransport === 'wireguard-over-tls443') ? '127.0.0.1:10808' : null,
-      http_proxy: this.state === 'connected' && (this.activeTransport === 'vless-reality' || this.activeTransport === 'wireguard-over-tls443') ? '127.0.0.1:10809' : null,
+      socks_proxy: this.state === 'connected' ? '127.0.0.1:10808' : null,
+      http_proxy: this.state === 'connected' ? '127.0.0.1:10809' : null,
       system_proxy_enabled: this.systemProxyEnabled,
-      installed_binaries: { xray: xrayPath, sslocal: findExecutable('sslocal'), wg: findExecutable('wg') },
+      installed_binaries: {
+        xray: xrayPath,
+        singbox: singboxPath,
+        wintun: wintunReady,
+        sslocal: findExecutable('sslocal'),
+        wg: findExecutable('wg'),
+      },
       installer: { ...this.installer },
+      tun_installer: { ...this.tunInstaller },
       last_error: this.lastError,
       recent_logs: [...this.logs],
     };
@@ -90,7 +253,6 @@ class SilentDesktopEngine {
     const { publicKey, privateKey } = crypto.generateKeyPairSync('x25519');
     const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
     const pkcs8Der = privateKey.export({ type: 'pkcs8', format: 'der' });
-    // Raw 32-byte keys sit at the tail of X25519 SPKI (44 bytes -> last 32) and PKCS8 (48 bytes -> last 32)
     const rawPub = spkiDer.subarray(spkiDer.length - 32);
     const rawPriv = pkcs8Der.subarray(pkcs8Der.length - 32);
     const pubB64 = rawPub.toString('base64');
@@ -120,7 +282,6 @@ class SilentDesktopEngine {
       exeName = 'xray.exe';
     } else if (isMac) {
       asset = arch === 'arm64' ? 'Xray-macos-arm64-v8a.zip' : 'Xray-macos-64.zip';
-      exeName = 'xray';
     } else if (arch === 'arm64') {
       asset = 'Xray-linux-arm64-v8a.zip';
     }
@@ -132,41 +293,17 @@ class SilentDesktopEngine {
     this.installer = { state: 'downloading', percent: 5, message: `Downloading ${asset}...` };
     onProgress?.(this.getStatus());
 
-    const downloadTo = (srcUrl, dest, redirects = 0) =>
-      new Promise((resolve, reject) => {
-        if (redirects > 5) return reject(new Error('Too many redirects'));
-        https
-          .get(srcUrl, { headers: { 'User-Agent': 'SILENT-VPN-Desktop/1.1' } }, (res) => {
-            if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-              res.resume();
-              return resolve(downloadTo(res.headers.location, dest, redirects + 1));
-            }
-            if (res.statusCode !== 200) {
-              res.resume();
-              return reject(new Error(`HTTP ${res.statusCode} downloading Xray`));
-            }
-            const total = parseInt(res.headers['content-length'] || '0', 10);
-            let received = 0;
-            const file = fs.createWriteStream(dest);
-            res.on('data', (chunk) => {
-              received += chunk.length;
-              const pct = total > 0 ? Math.min(92, Math.floor((received * 92) / total)) : 35;
-              this.installer = {
-                state: 'downloading',
-                percent: pct,
-                message: `Downloading ${asset} (${(received / 1048576).toFixed(1)} MB)...`,
-              };
-              onProgress?.(this.getStatus());
-            });
-            res.pipe(file);
-            file.on('finish', () => file.close(resolve));
-            file.on('error', reject);
-          })
-          .on('error', reject);
+    try {
+      await downloadFileWithProgress(url, partPath, (received, total) => {
+        const pct = total > 0 ? Math.min(92, Math.floor((received * 92) / total)) : 35;
+        this.installer = {
+          state: 'downloading',
+          percent: pct,
+          message: `Downloading ${asset} (${(received / 1048576).toFixed(1)} MB)...`,
+        };
+        onProgress?.(this.getStatus());
       });
 
-    try {
-      await downloadTo(url, partPath);
       this.installer = { state: 'extracting', percent: 95, message: `Extracting ${exeName}...` };
       onProgress?.(this.getStatus());
 
@@ -176,7 +313,7 @@ class SilentDesktopEngine {
       fs.writeFileSync(targetBin, entry.getData());
       if (!isWin) fs.chmodSync(targetBin, 0o755);
 
-      this.installer = { state: 'ready', percent: 100, message: `${exeName} installed cleanly` };
+      this.installer = { state: 'ready', percent: 100, message: `${exeName} ready` };
       this.log(`[installer] ready: ${targetBin}`);
     } catch (err) {
       this.installer = { state: 'error', percent: 0, message: err.message || String(err) };
@@ -184,6 +321,94 @@ class SilentDesktopEngine {
     } finally {
       if (fs.existsSync(partPath)) {
         try { fs.unlinkSync(partPath); } catch {}
+      }
+      onProgress?.(this.getStatus());
+    }
+    return this.getStatus();
+  }
+
+  async installTun(onProgress) {
+    if (this.tunInstaller.state === 'downloading' || this.tunInstaller.state === 'extracting') {
+      return this.getStatus();
+    }
+    const isWin = process.platform === 'win32';
+    const isMac = process.platform === 'darwin';
+    const arch = process.arch;
+
+    let tag = 'v1.14.8';
+    try {
+      const rel = await fetchJson('https://api.github.com/repos/SagerNet/sing-box/releases/latest');
+      if (rel?.tag_name) tag = rel.tag_name;
+    } catch {}
+    const ver = tag.replace(/^v/, '');
+
+    let asset = `sing-box-${ver}-linux-${arch === 'arm64' ? 'arm64' : 'amd64'}.tar.gz`;
+    let exeName = 'sing-box';
+    if (isWin) {
+      asset = `sing-box-${ver}-windows-amd64.zip`;
+      exeName = 'sing-box.exe';
+    } else if (isMac) {
+      asset = `sing-box-${ver}-darwin-${arch === 'arm64' ? 'arm64' : 'amd64'}.tar.gz`;
+    }
+
+    const url = `https://github.com/SagerNet/sing-box/releases/download/${tag}/${asset}`;
+    const partPath = path.join(CONF_DIR, `${asset}.part`);
+    const wintunPart = path.join(CONF_DIR, 'wintun-0.14.1.zip.part');
+    const targetBin = path.join(BIN_DIR, exeName);
+
+    this.tunInstaller = { state: 'downloading', percent: 5, message: `Downloading ${asset}...` };
+    onProgress?.(this.getStatus());
+
+    try {
+      if (isWin && !hasWintunDll()) {
+        this.tunInstaller = { state: 'downloading', percent: 10, message: 'Downloading Wintun driver DLL...' };
+        onProgress?.(this.getStatus());
+        await downloadFileWithProgress('https://www.wintun.net/builds/wintun-0.14.1.zip', wintunPart);
+        const wzip = new AdmZip(wintunPart);
+        const wentry = wzip.getEntries().find((e) => e.entryName === 'wintun/bin/amd64/wintun.dll');
+        if (!wentry) throw new Error('wintun.dll not found in official Wintun zip');
+        fs.writeFileSync(path.join(BIN_DIR, 'wintun.dll'), wentry.getData());
+      }
+
+      await downloadFileWithProgress(url, partPath, (received, total) => {
+        const pct = total > 0 ? Math.min(92, 15 + Math.floor((received * 77) / total)) : 45;
+        this.tunInstaller = {
+          state: 'downloading',
+          percent: pct,
+          message: `Downloading ${asset} (${(received / 1048576).toFixed(1)} MB)...`,
+        };
+        onProgress?.(this.getStatus());
+      });
+
+      this.tunInstaller = { state: 'extracting', percent: 95, message: `Extracting ${exeName}...` };
+      onProgress?.(this.getStatus());
+
+      if (isWin) {
+        const zip = new AdmZip(partPath);
+        const entry = zip.getEntries().find((e) => e.entryName.endsWith(`/${exeName}`) || e.entryName === exeName);
+        if (!entry) throw new Error(`${exeName} not found inside archive`);
+        fs.writeFileSync(targetBin, entry.getData());
+      } else {
+        const extractDir = path.join(CONF_DIR, 'singbox-extract');
+        fs.mkdirSync(extractDir, { recursive: true });
+        execFileSync('tar', ['-xzf', partPath, '-C', extractDir]);
+        const sub = fs.readdirSync(extractDir).find((d) => fs.existsSync(path.join(extractDir, d, 'sing-box')));
+        if (!sub) throw new Error('sing-box binary missing after tar extraction');
+        fs.copyFileSync(path.join(extractDir, sub, 'sing-box'), targetBin);
+        fs.chmodSync(targetBin, 0o755);
+        fs.rmSync(extractDir, { recursive: true, force: true });
+      }
+
+      this.tunInstaller = { state: 'ready', percent: 100, message: 'System Wi-Fi TUN engine ready' };
+      this.log(`[tun-installer] ready: ${targetBin}`);
+    } catch (err) {
+      this.tunInstaller = { state: 'error', percent: 0, message: err.message || String(err) };
+      this.log(`[tun-installer] error: ${this.tunInstaller.message}`);
+    } finally {
+      for (const tmp of [partPath, wintunPart]) {
+        if (fs.existsSync(tmp)) {
+          try { fs.unlinkSync(tmp); } catch {}
+        }
       }
       onProgress?.(this.getStatus());
     }
@@ -198,20 +423,20 @@ class SilentDesktopEngine {
           let prevEnable = '0';
           let prevServer = '';
           try {
-            const out = execFileSync('reg.exe', ['query', key, '/v', 'ProxyEnable'], { encoding: 'utf8' });
+            const out = execFileSync('reg.exe', ['query', key, '/v', 'ProxyEnable'], { encoding: 'utf8', windowsHide: true });
             const m = out.match(/ProxyEnable\s+REG_DWORD\s+0x([0-9a-fA-F]+)/);
             if (m) prevEnable = String(parseInt(m[1], 16));
           } catch {}
           try {
-            const out2 = execFileSync('reg.exe', ['query', key, '/v', 'ProxyServer'], { encoding: 'utf8' });
+            const out2 = execFileSync('reg.exe', ['query', key, '/v', 'ProxyServer'], { encoding: 'utf8', windowsHide: true });
             const m2 = out2.match(/ProxyServer\s+REG_SZ\s+(.+)/);
             if (m2) prevServer = m2[1].trim();
           } catch {}
           this.savedWinProxy = { prevEnable, prevServer };
         }
-        execFileSync('reg.exe', ['add', key, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', '1', '/f']);
-        execFileSync('reg.exe', ['add', key, '/v', 'ProxyServer', '/t', 'REG_SZ', '/d', '127.0.0.1:10809', '/f']);
-        execFileSync('reg.exe', ['add', key, '/v', 'ProxyOverride', '/t', 'REG_SZ', '/d', 'localhost;127.*;10.*;192.168.*;<local>', '/f']);
+        execFileSync('reg.exe', ['add', key, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', '1', '/f'], { windowsHide: true });
+        execFileSync('reg.exe', ['add', key, '/v', 'ProxyServer', '/t', 'REG_SZ', '/d', '127.0.0.1:10809', '/f'], { windowsHide: true });
+        execFileSync('reg.exe', ['add', key, '/v', 'ProxyOverride', '/t', 'REG_SZ', '/d', 'localhost;127.*;10.*;192.168.*;<local>', '/f'], { windowsHide: true });
         this.systemProxyEnabled = true;
         this.log('[proxy] Windows system HTTP proxy routed through 127.0.0.1:10809');
       } catch (err) {
@@ -225,9 +450,9 @@ class SilentDesktopEngine {
       try {
         const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
         const prev = this.savedWinProxy || { prevEnable: '0', prevServer: '' };
-        execFileSync('reg.exe', ['add', key, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', prev.prevEnable, '/f']);
+        execFileSync('reg.exe', ['add', key, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', prev.prevEnable, '/f'], { windowsHide: true });
         if (prev.prevServer) {
-          execFileSync('reg.exe', ['add', key, '/v', 'ProxyServer', '/t', 'REG_SZ', '/d', prev.prevServer, '/f']);
+          execFileSync('reg.exe', ['add', key, '/v', 'ProxyServer', '/t', 'REG_SZ', '/d', prev.prevServer, '/f'], { windowsHide: true });
         }
         this.log('[proxy] Windows system HTTP proxy restored cleanly');
       } catch {}
@@ -236,17 +461,228 @@ class SilentDesktopEngine {
     }
   }
 
-  async connect({ apiBaseUrl, accessToken, deviceId, devicePublicKey, transportMode, dnsMode, routeSystemProxy }) {
+  _buildXrayConfigForTransport(transportMode, configText, dnsMode) {
+    if (transportMode === 'vless-reality') {
+      JSON.parse(configText);
+      return configText;
+    }
+
+    if (transportMode === 'wireguard-over-tls443') {
+      const marker = '# === LAYER 2:';
+      const markerIdx = configText.indexOf(marker);
+      const jsonIdx = markerIdx >= 0 ? configText.indexOf('{', markerIdx) : configText.indexOf('{');
+      if (jsonIdx < 0) {
+        throw new Error('Could not parse Layer-2 TCP 443 carrier JSON from config.');
+      }
+      const jsonSlice = configText.slice(jsonIdx).trim();
+      JSON.parse(jsonSlice);
+      return jsonSlice;
+    }
+
+    if (transportMode === 'shadowsocks-2022') {
+      const ss = JSON.parse(configText);
+      const dohMap = {
+        standard: 'https://1.1.1.1/dns-query',
+        malware: 'https://security.cloudflare-dns.com/dns-query',
+        adblock: 'https://dns.adguard-dns.com/dns-query',
+      };
+      const xraySs = {
+        log: { loglevel: 'warning' },
+        dns: { servers: [dohMap[dnsMode] || dohMap.standard], queryStrategy: 'UseIPv4' },
+        inbounds: [
+          {
+            tag: 'socks-in',
+            port: 10808,
+            listen: '127.0.0.1',
+            protocol: 'socks',
+            settings: { udp: true },
+            sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'] },
+          },
+          {
+            tag: 'http-in',
+            port: 10809,
+            listen: '127.0.0.1',
+            protocol: 'http',
+            settings: {},
+          },
+        ],
+        outbounds: [
+          {
+            tag: 'ss2022-out',
+            protocol: 'shadowsocks',
+            settings: {
+              servers: [
+                {
+                  address: ss.server,
+                  port: ss.server_port,
+                  method: ss.method,
+                  password: ss.password,
+                },
+              ],
+            },
+          },
+        ],
+        routing: {
+          domainStrategy: 'IPIfNonMatch',
+          rules: [
+            { type: 'field', inboundTag: ['socks-in', 'http-in'], outboundTag: 'ss2022-out' },
+          ],
+        },
+      };
+      return JSON.stringify(xraySs, null, 2);
+    }
+
+    throw new Error(`Unsupported built-in desktop Xray transport '${transportMode}'.`);
+  }
+
+  _buildSingBoxTunConfig(dnsMode) {
+    const dnsIpMap = {
+      standard: '1.1.1.1',
+      malware: '1.1.1.2',
+      adblock: '94.140.14.14',
+    };
+    const remoteDnsIp = dnsIpMap[dnsMode] || '1.1.1.1';
+    return {
+      log: { level: 'warn' },
+      dns: {
+        servers: [
+          {
+            tag: 'remote-dns',
+            type: 'udp',
+            server: remoteDnsIp,
+            detour: 'socks-out',
+          },
+          {
+            tag: 'local-dns',
+            type: 'local',
+          },
+        ],
+        strategy: 'ipv4_only',
+        final: 'remote-dns',
+      },
+      inbounds: [
+        {
+          type: 'tun',
+          tag: 'tun-in',
+          interface_name: 'SilentVPN',
+          address: ['172.19.0.1/30'],
+          mtu: 1400,
+          auto_route: true,
+          strict_route: false,
+          stack: 'gvisor',
+        },
+      ],
+      outbounds: [
+        {
+          type: 'socks',
+          tag: 'socks-out',
+          server: '127.0.0.1',
+          server_port: 10808,
+          version: '5',
+        },
+        {
+          type: 'direct',
+          tag: 'direct-out',
+        },
+      ],
+      route: {
+        auto_detect_interface: true,
+        default_domain_resolver: 'local-dns',
+        rules: [
+          { action: 'sniff' },
+          { protocol: 'dns', action: 'hijack-dns' },
+          { ip_is_private: true, action: 'route', outbound: 'direct-out' },
+          {
+            process_name: [
+              'xray.exe',
+              'xray',
+              'sing-box.exe',
+              'sing-box',
+              'SILENT VPN.exe',
+              'electron.exe',
+              'python.exe',
+              'uvicorn.exe',
+            ],
+            action: 'route',
+            outbound: 'direct-out',
+          },
+        ],
+        final: 'socks-out',
+      },
+    };
+  }
+
+  async connect({
+    apiBaseUrl,
+    accessToken,
+    deviceId,
+    devicePublicKey,
+    transportMode,
+    dnsMode,
+    routeSystemProxy,
+    tunnelMode,
+  }) {
     this.disconnect();
+    this._cleanupOrphanedClientCores();
     this.lastError = null;
 
+    if (transportMode === 'wireguard') {
+      throw new Error(
+        'Native WireGuard UDP (.conf) cannot auto-attach inside portable mode without WireGuard service; choose VLESS-REALITY (TCP 443) or WireGuard-TLS 443.'
+      );
+    }
+
+    const wantTun = tunnelMode === 'tun';
+    if (wantTun) {
+      if (!isElevated()) {
+        throw new Error(
+          'Windows Wi-Fi TUN Adapter requires Administrator rights. Click "Enable Admin Wi-Fi TUN" above or switch to Browser Proxy mode.'
+        );
+      }
+      const { conflictingVpns } = inspectWindowsInterfaces();
+      if (conflictingVpns.length > 0) {
+        this.log(`[tun] warning: active VPN adapter(s) detected: ${conflictingVpns.join(', ')}`);
+      }
+    }
+
     const url = `${apiBaseUrl.replace(/\/$/, '')}/devices/${deviceId}/config?transport=${encodeURIComponent(transportMode)}&dns_mode=${encodeURIComponent(dnsMode || 'standard')}`;
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
-    });
-    const cfg = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(cfg.detail || `Config fetch failed (${res.status})`);
+    const fetchCfgOnce = () =>
+      new Promise((resolve, reject) => {
+        const client = url.startsWith('https:') ? https : http;
+        const req = client.get(
+          url,
+          {
+            agent: false,
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+              Connection: 'close',
+            },
+            timeout: 12000,
+          },
+          (res) => {
+            let body = '';
+            res.on('data', (d) => (body += d));
+            res.on('end', () => {
+              let parsed = {};
+              try { parsed = body ? JSON.parse(body) : {}; } catch {}
+              resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, cfg: parsed });
+            });
+          }
+        );
+        req.on('timeout', () => req.destroy(new Error('Config fetch timed out')));
+        req.on('error', reject);
+      });
+
+    let cfgRes;
+    try {
+      cfgRes = await fetchCfgOnce();
+    } catch {
+      cfgRes = await fetchCfgOnce();
+    }
+    const { ok, status, cfg } = cfgRes;
+    if (!ok) {
+      throw new Error(cfg.detail || `Config fetch failed (${status})`);
     }
     if (!cfg.deployment_ready) {
       throw new Error(cfg.notice || 'Target server node is currently offline/planned.');
@@ -254,24 +690,20 @@ class SilentDesktopEngine {
 
     let configText = cfg.config_text || '';
     if (configText.includes('<INSERT_LOCAL_DEVICE_PRIVATE_KEY>')) {
-      if (!this.hasLocalPrivateKey(devicePublicKey)) {
-        throw new Error('Local private key missing for this device. Auto-provisioning a new key.');
+      if (this.hasLocalPrivateKey(devicePublicKey)) {
+        const priv = fs.readFileSync(keyFileForPub(devicePublicKey), 'utf8').trim();
+        configText = configText.replace('<INSERT_LOCAL_DEVICE_PRIVATE_KEY>', priv);
       }
-      const priv = fs.readFileSync(keyFileForPub(devicePublicKey), 'utf8').trim();
-      configText = configText.replace('<INSERT_LOCAL_DEVICE_PRIVATE_KEY>', priv);
     }
 
-    if (transportMode !== 'vless-reality') {
-      throw new Error(`Built-in desktop tunnel currently launches Xray VLESS-REALITY directly; selected '${transportMode}' config can be exported.`);
-    }
-
+    const xrayConfigJson = this._buildXrayConfigForTransport(transportMode, configText, dnsMode);
     const xrayBin = findExecutable('xray');
     if (!xrayBin) {
       throw new Error('Xray core binary is not installed yet. Click Install Xray Engine first.');
     }
 
-    const confPath = path.join(CONF_DIR, `desktop-dev${deviceId}-vless-reality.json`);
-    fs.writeFileSync(confPath, configText, 'utf8');
+    const confPath = path.join(CONF_DIR, `desktop-dev${deviceId}-${transportMode}.json`);
+    fs.writeFileSync(confPath, xrayConfigJson, 'utf8');
     const logFd = fs.openSync(path.join(LOGS_DIR, 'desktop-xray.log'), 'w');
 
     const child = spawn(xrayBin, ['run', '-c', confPath], {
@@ -280,7 +712,7 @@ class SilentDesktopEngine {
     });
     fs.closeSync(logFd);
 
-    await new Promise((r) => setTimeout(r, 700));
+    await new Promise((r) => setTimeout(r, 750));
     if (child.exitCode !== null) {
       throw new Error(`Xray process exited early (code ${child.exitCode}). Check desktop-xray.log.`);
     }
@@ -293,16 +725,51 @@ class SilentDesktopEngine {
     this.endpoint = cfg.endpoint;
     this.assignedIp = cfg.assigned_address;
     this.connectedAt = Date.now();
-    this.log(`[connect] connected via ${cfg.server_id} (${transportMode})`);
+    this.log(`[connect] Xray core active via ${cfg.server_id} (${transportMode})`);
 
-    if (routeSystemProxy) {
+    if (wantTun) {
+      const singboxBin = findExecutable('sing-box');
+      if (!singboxBin || !hasWintunDll()) {
+        this.disconnect();
+        throw new Error('Wi-Fi TUN engine (sing-box + wintun.dll) is not installed yet. Click Install Wi-Fi TUN first.');
+      }
+      const tunCfgPath = path.join(CONF_DIR, `desktop-dev${deviceId}-tun.json`);
+      fs.writeFileSync(tunCfgPath, JSON.stringify(this._buildSingBoxTunConfig(dnsMode), null, 2), 'utf8');
+      const tunLogFd = fs.openSync(path.join(LOGS_DIR, 'desktop-tun.log'), 'w');
+
+      const tunChild = spawn(singboxBin, ['run', '-c', tunCfgPath], {
+        cwd: BIN_DIR,
+        stdio: ['ignore', tunLogFd, tunLogFd],
+        windowsHide: true,
+      });
+      fs.closeSync(tunLogFd);
+
+      await new Promise((r) => setTimeout(r, 1200));
+      if (tunChild.exitCode !== null) {
+        const logTail = fs.readFileSync(path.join(LOGS_DIR, 'desktop-tun.log'), 'utf8').slice(-400);
+        this.disconnect();
+        throw new Error(`SilentVPN TUN adapter failed to start (code ${tunChild.exitCode}): ${logTail}`);
+      }
+      this.tunProc = tunChild;
+      this.tunActive = true;
+      this.log('[tun] SilentVPN Wintun virtual adapter started (all system & TCP 443 traffic routed)');
+    } else if (routeSystemProxy) {
       this.enableSystemProxy();
     }
+
     return this.getStatus();
   }
 
   disconnect() {
     this.disableSystemProxy();
+    if (this.tunProc) {
+      try {
+        this.tunProc.kill('SIGTERM');
+      } catch {}
+      this.tunProc = null;
+    }
+    this.tunActive = false;
+
     if (this.proc) {
       try {
         this.proc.kill('SIGTERM');
@@ -321,26 +788,27 @@ class SilentDesktopEngine {
   }
 
   checkPublicIp() {
-    const viaTunnel = this.state === 'connected' && this.activeTransport === 'vless-reality';
+    const viaTunnel = this.state === 'connected';
+    const viaTunOnly = viaTunnel && this.tunActive;
+
     return new Promise((resolve, reject) => {
-      if (!viaTunnel) {
+      if (!viaTunnel || viaTunOnly) {
         https
-          .get('https://api.ipify.org', { timeout: 6000 }, (res) => {
+          .get('https://api.ipify.org', { timeout: 7000 }, (res) => {
             let data = '';
             res.on('data', (c) => (data += c));
-            res.on('end', () => resolve({ public_ip: data.trim(), via_tunnel: false }));
+            res.on('end', () => resolve({ public_ip: data.trim(), via_tunnel: viaTunOnly }));
           })
           .on('error', reject);
         return;
       }
 
-      // Connect through local Xray HTTP CONNECT proxy 127.0.0.1:10809
       const req = http.request({
         host: '127.0.0.1',
         port: 10809,
         method: 'CONNECT',
         path: 'api.ipify.org:443',
-        timeout: 7000,
+        timeout: 8000,
       });
       req.on('connect', (res, socket) => {
         if (res.statusCode !== 200) {
