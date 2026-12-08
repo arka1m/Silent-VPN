@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,8 +11,34 @@ from app.schemas.api import PeerSyncItem, ServerHeartbeatRequest, ServerPublic
 router = APIRouter(prefix="/servers", tags=["servers"])
 
 
+def reconcile_stale_servers(db: Session, stale_after_seconds: int = 90) -> int:
+    """
+    Flip previously online VPN nodes to 'offline' when their signed agent heartbeat
+    stops arriving within stale_after_seconds. Planned nodes are never altered.
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)
+    online_nodes = db.scalars(select(VpnServer).where(VpnServer.status == "online")).all()
+    changed = 0
+    for node in online_nodes:
+        hb = node.last_heartbeat_at
+        if hb is None:
+            continue
+        if hb.tzinfo is None:
+            hb = hb.replace(tzinfo=timezone.utc)
+        if hb < cutoff:
+            node.status = "offline"
+            node.latency_ms = None
+            node.load_percent = None
+            node.active_peers = 0
+            changed += 1
+    if changed > 0:
+        db.commit()
+    return changed
+
+
 @router.get("", response_model=list[ServerPublic])
 def list_servers(db: Session = Depends(get_db)) -> list[ServerPublic]:
+    reconcile_stale_servers(db)
     rows = db.scalars(select(VpnServer).order_by(VpnServer.country.asc())).all()
     return [ServerPublic.model_validate(r) for r in rows]
 
@@ -27,6 +53,7 @@ def get_fastest_online_server(
     Free/anonymous callers receive only Free-tier nodes; Pro and Admin callers can auto-select
     across both Free and Premium nodes. Returns 503 if zero eligible servers are actually online.
     """
+    reconcile_stale_servers(db)
     query = select(VpnServer).where(
         VpnServer.status == "online",
         VpnServer.endpoint_host.is_not(None),

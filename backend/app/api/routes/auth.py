@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.api.deps import get_current_user, record_audit_log
+from app.api.deps import get_optional_current_user, record_audit_log
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.rate_limit import enforce_rate_limit
@@ -115,7 +115,11 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
     return _issue_session(db, user)
 
 
-@router.post("/refresh", response_model=AuthTokensResponse)
+@router.post(
+    "/refresh",
+    response_model=AuthTokensResponse,
+    dependencies=[Depends(enforce_rate_limit("auth_refresh", limit=30, window_seconds=60))],
+)
 def refresh_session(payload: RefreshRequest, db: Session = Depends(get_db)) -> AuthTokensResponse:
     token_row = db.scalar(
         select(RefreshToken).where(RefreshToken.token_hash == sha256_hex(payload.refresh_token))
@@ -142,16 +146,14 @@ def refresh_session(payload: RefreshRequest, db: Session = Depends(get_db)) -> A
 @router.post("/logout", status_code=status.HTTP_200_OK)
 def logout(
     payload: RefreshRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User | None = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    token_row = db.scalar(
-        select(RefreshToken).where(
-            RefreshToken.token_hash == sha256_hex(payload.refresh_token),
-            RefreshToken.user_id == current_user.id,
-        )
-    )
-    if token_row:
+    filters = [RefreshToken.token_hash == sha256_hex(payload.refresh_token)]
+    if current_user is not None:
+        filters.append(RefreshToken.user_id == current_user.id)
+    token_row = db.scalar(select(RefreshToken).where(*filters))
+    if token_row and not token_row.revoked:
         token_row.revoked = True
         db.commit()
     return {"status": "logged_out"}

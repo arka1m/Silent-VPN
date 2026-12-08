@@ -9,6 +9,7 @@
   "scripts": {
     "dev:ui": "vite",
     "build:ui": "vite build",
+    "test": "node --test tests/*.test.mjs",
     "start": "npm run build:ui && electron .",
     "pack:win": "npm run build:ui && electron-builder --win nsis --x64",
     "pack:win:store": "npm run build:ui && electron-builder --win appx --x64",

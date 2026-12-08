@@ -58,6 +58,19 @@ let tray = null;
 let trayIcon = null;
 let isQuitting = false;
 
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
 function showOsNotification(title, body) {
   try {
     const iconPath = path.join(__dirname, '..', 'build', 'icon.png');
@@ -177,10 +190,22 @@ function setupTray() {
 }
 
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
   Menu.setApplicationMenu(null);
   engine.recoverOrphanedWinProxy();
   createWindow();
   setupTray();
+
+  engine.onStatusChange((st, reason) => {
+    updateTray(st);
+    mainWindow?.webContents.send('engine:status', st);
+    if (reason === 'unexpected-disconnect') {
+      showOsNotification(
+        'SILENT VPN Tunnel Interrupted',
+        st.last_error || 'VPN tunnel exited unexpectedly and network routes were safely restored.'
+      );
+    }
+  });
 
   ipcMain.handle('engine:status', () => engine.getStatus());
   ipcMain.handle('engine:keygen', () => engine.generateKeypair());
@@ -198,6 +223,8 @@ app.whenReady().then(() => {
   ipcMain.handle('engine:relaunchAdmin', () => {
     if (process.platform !== 'win32') return false;
     engine.disconnect();
+    // Release the single-instance lock before spawning the elevated process so it starts cleanly.
+    app.releaseSingleInstanceLock();
     const psCmd = `Start-Process -FilePath '${process.execPath.replace(/'/g, "''")}' -Verb RunAs`;
     spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
       detached: true,
@@ -299,6 +326,19 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  engine.disconnect();
+});
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    isQuitting = true;
+    engine.disconnect();
+    app.quit();
+  });
+}
+
+process.on('uncaughtException', (err) => {
+  engine.log(`[main] fatal error: ${err?.message || err}`);
   engine.disconnect();
 });
 

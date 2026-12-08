@@ -144,6 +144,14 @@ function fetchJson(srcUrl) {
   });
 }
 
+function sanitizeLogMessage(raw) {
+  let msg = String(raw || '');
+  msg = msg.replace(/(Bearer\s+)[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+/gi, '$1[REDACTED]');
+  msg = msg.replace(/("(?:password|refresh_token|access_token|secret|psk)"\s*:\s*")[^"]*(")/gi, '$1[REDACTED]$2');
+  msg = msg.replace(/((?:token|password|secret|psk)=)[^\s&]+/gi, '$1[REDACTED]');
+  return msg;
+}
+
 class SilentDesktopEngine {
   constructor() {
     this.proc = null;
@@ -162,6 +170,23 @@ class SilentDesktopEngine {
     this.tunInstaller = { state: 'idle', percent: 0, message: '' };
     this.lastError = null;
     this.logs = [];
+    this._statusListeners = new Set();
+    this._intentionalStop = false;
+  }
+
+  onStatusChange(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this._statusListeners.add(listener);
+    return () => this._statusListeners.delete(listener);
+  }
+
+  _emitStatus(reason = 'update') {
+    const snapshot = this.getStatus();
+    for (const cb of this._statusListeners) {
+      try {
+        cb(snapshot, reason);
+      } catch {}
+    }
   }
 
   recoverOrphanedWinProxy() {
@@ -195,7 +220,8 @@ class SilentDesktopEngine {
   }
 
   log(line) {
-    this.logs.push(line);
+    const clean = sanitizeLogMessage(line);
+    this.logs.push(clean);
     if (this.logs.length > 60) this.logs.shift();
   }
 
@@ -548,7 +574,7 @@ class SilentDesktopEngine {
         servers: [
           {
             tag: 'remote-dns',
-            type: 'udp',
+            type: 'tcp',
             server: remoteDnsIp,
             detour: 'socks-out',
           },
@@ -612,6 +638,90 @@ class SilentDesktopEngine {
     };
   }
 
+  _probeTunnelProxyOnce(host = 'api.ipify.org', reqPath = '/', servername = 'api.ipify.org', timeoutMs = 4500) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        fn(val);
+      };
+
+      const req = http.request({
+        host: '127.0.0.1',
+        port: 10809,
+        method: 'CONNECT',
+        path: `${host}:443`,
+        timeout: timeoutMs,
+      });
+
+      req.on('timeout', () => {
+        req.destroy(new Error(`Tunnel CONNECT timeout to ${host}`));
+      });
+      req.on('error', (err) => done(reject, err));
+      req.on('connect', (res, socket) => {
+        if (res.statusCode !== 200) {
+          socket.destroy();
+          return done(reject, new Error(`Tunnel CONNECT HTTP ${res.statusCode}`));
+        }
+        const tlsSocket = tls.connect({
+          socket,
+          servername: servername || host,
+          timeout: timeoutMs,
+        });
+        tlsSocket.on('error', (err) => done(reject, err));
+        const tlsReq = https.get(
+          {
+            hostname: host,
+            path: reqPath,
+            timeout: timeoutMs,
+            createConnection: () => tlsSocket,
+          },
+          (ipRes) => {
+            let body = '';
+            ipRes.on('data', (d) => (body += d));
+            ipRes.on('end', () => {
+              if (ipRes.statusCode >= 200 && ipRes.statusCode < 400 && body.trim().length > 0) {
+                done(resolve, { host, body: body.trim() });
+              } else {
+                done(reject, new Error(`Tunnel probe HTTP ${ipRes.statusCode}`));
+              }
+            });
+          }
+        );
+        tlsReq.on('timeout', () => tlsReq.destroy(new Error(`Tunnel HTTPS probe timeout (${host})`)));
+        tlsReq.on('error', (err) => done(reject, err));
+      });
+      req.end();
+    });
+  }
+
+  async verifyTunnelConnectivity(maxAttempts = 3) {
+    const backoffs = [400, 900, 1600];
+    let lastErr = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (this.proc && this.proc.exitCode !== null) {
+        throw new Error(`Xray core terminated unexpectedly (code ${this.proc.exitCode}) during tunnel verification.`);
+      }
+      try {
+        return await this._probeTunnelProxyOnce('api.ipify.org', '/', 'api.ipify.org', 4500);
+      } catch (primaryErr) {
+        lastErr = primaryErr;
+        try {
+          return await this._probeTunnelProxyOnce('1.1.1.1', '/cdn-cgi/trace', 'one.one.one.one', 4500);
+        } catch (fallbackErr) {
+          lastErr = fallbackErr;
+        }
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, backoffs[attempt - 1] || 1500));
+      }
+    }
+    throw new Error(
+      `Fail-closed: encrypted tunnel did not pass traffic after ${maxAttempts} verification attempts (${lastErr?.message || 'unknown error'}).`
+    );
+  }
+
   async connect({
     apiBaseUrl,
     accessToken,
@@ -624,6 +734,7 @@ class SilentDesktopEngine {
   }) {
     this.disconnect();
     this._cleanupOrphanedClientCores();
+    this._intentionalStop = false;
     this.lastError = null;
 
     if (transportMode === 'wireguard') {
@@ -677,12 +788,15 @@ class SilentDesktopEngine {
     let cfgRes;
     try {
       cfgRes = await fetchCfgOnce();
-    } catch {
+    } catch (firstErr) {
+      await new Promise((r) => setTimeout(r, 350));
       cfgRes = await fetchCfgOnce();
     }
     const { ok, status, cfg } = cfgRes;
     if (!ok) {
-      throw new Error(cfg.detail || `Config fetch failed (${status})`);
+      const apiErr = new Error(cfg.detail || `Config fetch failed (${status})`);
+      apiErr.status = status;
+      throw apiErr;
     }
     if (!cfg.deployment_ready) {
       throw new Error(cfg.notice || 'Target server node is currently offline/planned.');
@@ -712,20 +826,35 @@ class SilentDesktopEngine {
     });
     fs.closeSync(logFd);
 
+    this.proc = child;
     await new Promise((r) => setTimeout(r, 750));
     if (child.exitCode !== null) {
-      throw new Error(`Xray process exited early (code ${child.exitCode}). Check desktop-xray.log.`);
+      this.disconnect();
+      const errMsg = `Xray process exited early (code ${child.exitCode}). Check desktop-xray.log.`;
+      this.lastError = errMsg;
+      throw new Error(errMsg);
     }
 
-    this.proc = child;
-    this.state = 'connected';
-    this.activeDeviceId = deviceId;
-    this.activeServerId = cfg.server_id;
-    this.activeTransport = transportMode;
-    this.endpoint = cfg.endpoint;
-    this.assignedIp = cfg.assigned_address;
-    this.connectedAt = Date.now();
-    this.log(`[connect] Xray core active via ${cfg.server_id} (${transportMode})`);
+    child.once('exit', (code) => {
+      if (this._intentionalStop || this.proc !== child) return;
+      const errMsg = `Encrypted core process exited unexpectedly (code ${code ?? 'unknown'}). Tunnel closed.`;
+      this.lastError = errMsg;
+      this.log(`[watchdog] ${errMsg}`);
+      this.disconnect();
+      this._emitStatus('unexpected-disconnect');
+    });
+
+    // Fail-closed connectivity check: verify encrypted traffic actually flows through 127.0.0.1:10809 before marking CONNECTED.
+    try {
+      const probe = await this.verifyTunnelConnectivity(3);
+      this.log(`[verify] tunnel forwarding verified via ${probe.host} (${transportMode})`);
+    } catch (verifyErr) {
+      const errMsg = verifyErr instanceof Error ? verifyErr.message : String(verifyErr);
+      this.lastError = errMsg;
+      this.log(`[verify] ${errMsg}`);
+      this.disconnect();
+      throw new Error(errMsg);
+    }
 
     if (wantTun) {
       const singboxBin = findExecutable('sing-box');
@@ -735,8 +864,15 @@ class SilentDesktopEngine {
       }
       const tunCfgPath = path.join(CONF_DIR, `desktop-dev${deviceId}-tun.json`);
       fs.writeFileSync(tunCfgPath, JSON.stringify(this._buildSingBoxTunConfig(dnsMode), null, 2), 'utf8');
-      const tunLogFd = fs.openSync(path.join(LOGS_DIR, 'desktop-tun.log'), 'w');
+      try {
+        execFileSync(singboxBin, ['check', '-c', tunCfgPath], { cwd: BIN_DIR, windowsHide: true, timeout: 4000 });
+      } catch (checkErr) {
+        this.disconnect();
+        const detail = checkErr?.stderr?.toString?.() || checkErr?.message || 'invalid config';
+        throw new Error(`SilentVPN TUN configuration validation failed: ${detail}`);
+      }
 
+      const tunLogFd = fs.openSync(path.join(LOGS_DIR, 'desktop-tun.log'), 'w');
       const tunChild = spawn(singboxBin, ['run', '-c', tunCfgPath], {
         cwd: BIN_DIR,
         stdio: ['ignore', tunLogFd, tunLogFd],
@@ -748,19 +884,41 @@ class SilentDesktopEngine {
       if (tunChild.exitCode !== null) {
         const logTail = fs.readFileSync(path.join(LOGS_DIR, 'desktop-tun.log'), 'utf8').slice(-400);
         this.disconnect();
-        throw new Error(`SilentVPN TUN adapter failed to start (code ${tunChild.exitCode}): ${logTail}`);
+        const errMsg = `SilentVPN TUN adapter failed to start (code ${tunChild.exitCode}): ${logTail}`;
+        this.lastError = errMsg;
+        throw new Error(errMsg);
       }
       this.tunProc = tunChild;
       this.tunActive = true;
-      this.log('[tun] SilentVPN Wintun virtual adapter started (all system & TCP 443 traffic routed)');
+      tunChild.once('exit', (code) => {
+        if (this._intentionalStop || this.tunProc !== tunChild) return;
+        const errMsg = `SilentVPN TUN adapter exited unexpectedly (code ${code ?? 'unknown'}). Disconnecting tunnel to prevent unencrypted leaks.`;
+        this.lastError = errMsg;
+        this.log(`[watchdog] ${errMsg}`);
+        this.disconnect();
+        this._emitStatus('unexpected-disconnect');
+      });
+      this.log('[tun] SilentVPN Wintun virtual adapter started (TCP-tunneled DNS + full traffic routing)');
     } else if (routeSystemProxy) {
       this.enableSystemProxy();
     }
+
+    this.state = 'connected';
+    this.activeDeviceId = deviceId;
+    this.activeServerId = cfg.server_id;
+    this.activeTransport = transportMode;
+    this.endpoint = cfg.endpoint;
+    this.assignedIp = cfg.assigned_address;
+    this.connectedAt = Date.now();
+    this.log(`[connect] Xray core active & verified via ${cfg.server_id} (${transportMode})`);
+    this._emitStatus('connected');
 
     return this.getStatus();
   }
 
   disconnect() {
+    this._intentionalStop = true;
+    const wasConnected = this.state === 'connected';
     this.disableSystemProxy();
     if (this.tunProc) {
       try {
@@ -783,7 +941,9 @@ class SilentDesktopEngine {
     this.endpoint = null;
     this.assignedIp = null;
     this.connectedAt = null;
-    this.log('[disconnect] tunnel stopped');
+    if (wasConnected) {
+      this.log('[disconnect] tunnel stopped');
+    }
     return this.getStatus();
   }
 
@@ -793,13 +953,13 @@ class SilentDesktopEngine {
 
     return new Promise((resolve, reject) => {
       if (!viaTunnel || viaTunOnly) {
-        https
-          .get('https://api.ipify.org', { timeout: 7000 }, (res) => {
-            let data = '';
-            res.on('data', (c) => (data += c));
-            res.on('end', () => resolve({ public_ip: data.trim(), via_tunnel: viaTunOnly }));
-          })
-          .on('error', reject);
+        const req = https.get('https://api.ipify.org', { timeout: 7000 }, (res) => {
+          let data = '';
+          res.on('data', (c) => (data += c));
+          res.on('end', () => resolve({ public_ip: data.trim(), via_tunnel: viaTunOnly }));
+        });
+        req.on('timeout', () => req.destroy(new Error('Public IP lookup timed out')));
+        req.on('error', reject);
         return;
       }
 
@@ -810,16 +970,19 @@ class SilentDesktopEngine {
         path: 'api.ipify.org:443',
         timeout: 8000,
       });
+      req.on('timeout', () => req.destroy(new Error('Tunnel public IP probe timed out')));
       req.on('connect', (res, socket) => {
         if (res.statusCode !== 200) {
           socket.destroy();
           return reject(new Error(`Proxy CONNECT HTTP ${res.statusCode}`));
         }
-        const tlsSocket = tls.connect({ socket, servername: 'api.ipify.org' });
+        const tlsSocket = tls.connect({ socket, servername: 'api.ipify.org', timeout: 8000 });
+        tlsSocket.on('error', reject);
         const tlsReq = https.get(
           {
             hostname: 'api.ipify.org',
             path: '/',
+            timeout: 8000,
             createConnection: () => tlsSocket,
           },
           (ipRes) => {
@@ -828,6 +991,7 @@ class SilentDesktopEngine {
             ipRes.on('end', () => resolve({ public_ip: body.trim(), via_tunnel: true }));
           }
         );
+        tlsReq.on('timeout', () => tlsReq.destroy(new Error('Tunnel HTTPS IP lookup timed out')));
         tlsReq.on('error', reject);
       });
       req.on('error', reject);

@@ -15,6 +15,31 @@ import type {
 export const API_BASE_URL: string =
   import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1';
 
+interface AuthTokenHandlers {
+  refreshAccessToken: () => Promise<string | null>;
+  onAuthFailure?: () => void;
+}
+
+let tokenHandlers: AuthTokenHandlers | null = null;
+let inflightRefresh: Promise<string | null> | null = null;
+
+export function setAuthTokenHandlers(handlers: AuthTokenHandlers | null): void {
+  tokenHandlers = handlers;
+}
+
+async function runSingleFlightRefresh(): Promise<string | null> {
+  if (!tokenHandlers) return null;
+  if (!inflightRefresh) {
+    inflightRefresh = tokenHandlers
+      .refreshAccessToken()
+      .catch(() => null)
+      .finally(() => {
+        inflightRefresh = null;
+      });
+  }
+  return inflightRefresh;
+}
+
 interface ApiServerRow {
   id: string;
   country: string;
@@ -39,7 +64,8 @@ interface ApiServerRow {
 async function apiRequest<T>(
   path: string,
   options: RequestInit = {},
-  accessToken?: string | null
+  accessToken?: string | null,
+  _retried: boolean = false
 ): Promise<T> {
   const headers = new Headers(options.headers);
   if (!headers.has('Content-Type') && options.body) {
@@ -50,10 +76,40 @@ async function apiRequest<T>(
     headers.set('Authorization', `Bearer ${accessToken}`);
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers,
-  });
+  let controller: AbortController | null = null;
+  let timer: number | undefined;
+  if (!options.signal && typeof AbortController !== 'undefined') {
+    controller = new AbortController();
+    timer = window.setTimeout(() => controller?.abort(), 15000);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      headers,
+      signal: options.signal ?? controller?.signal,
+    });
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer);
+  }
+
+  // Automatic single-flight access-token renewal on 401 (never infinite loops)
+  if (
+    response.status === 401 &&
+    accessToken &&
+    !_retried &&
+    path !== '/auth/refresh' &&
+    path !== '/auth/login' &&
+    path !== '/auth/register' &&
+    tokenHandlers
+  ) {
+    const freshToken = await runSingleFlightRefresh();
+    if (freshToken) {
+      return apiRequest<T>(path, options, freshToken, true);
+    }
+    tokenHandlers.onAuthFailure?.();
+  }
 
   const isJson = response.headers.get('content-type')?.includes('application/json');
   const body = isJson ? await response.json() : null;

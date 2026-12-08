@@ -112,6 +112,71 @@ def test_auth_lifecycle_register_login_refresh_and_reset():
         json={"email": "learner@example.com", "password": "NewHardened!Password2026"},
     )
     assert new_login.status_code == 200
+    fresh_tokens = new_login.json()
+
+    # Logout must still revoke refresh token cleanly even if access token is expired/invalid
+    logout_res = client.post(
+        "/api/v1/auth/logout",
+        headers={"Authorization": "Bearer expired.or.invalid.jwt"},
+        json={"refresh_token": fresh_tokens["refresh_token"]},
+    )
+    assert logout_res.status_code == 200
+    after_logout_refresh = client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": fresh_tokens["refresh_token"]},
+    )
+    assert after_logout_refresh.status_code == 401
+
+
+def test_expired_and_tampered_access_tokens_rejected():
+    import time
+    import jwt as pyjwt
+    from app.core.config import get_settings
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Token Expiry Tester",
+            "email": "tokexpiry@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    ).json()
+    settings = get_settings()
+    expired_jwt = pyjwt.encode(
+        {
+            "sub": str(reg["user"]["id"]),
+            "email": "tokexpiry@example.com",
+            "role": "user",
+            "type": "access",
+            "iat": int(time.time()) - 3600,
+            "exp": int(time.time()) - 10,
+        },
+        settings.resolved_jwt_secret(),
+        algorithm=settings.jwt_algorithm,
+    )
+    res = client.get("/api/v1/users/me", headers={"Authorization": f"Bearer {expired_jwt}"})
+    assert res.status_code == 401
+    assert "expired" in res.json()["detail"].lower()
+
+    # Wrong token type (e.g. refresh claim) must be rejected
+    wrong_type = pyjwt.encode(
+        {
+            "sub": str(reg["user"]["id"]),
+            "type": "refresh",
+            "exp": int(time.time()) + 300,
+        },
+        settings.resolved_jwt_secret(),
+        algorithm=settings.jwt_algorithm,
+    )
+    assert client.get("/api/v1/users/me", headers={"Authorization": f"Bearer {wrong_type}"}).status_code == 401
+
+    # Valid refresh token restores access after expiry
+    ref = client.post("/api/v1/auth/refresh", json={"refresh_token": reg["refresh_token"]})
+    assert ref.status_code == 200
+    assert (
+        client.get("/api/v1/users/me", headers={"Authorization": f"Bearer {ref.json()['access_token']}"}).status_code
+        == 200
+    )
 
 
 def test_device_key_validation_ipam_and_node_heartbeat():
@@ -905,3 +970,54 @@ def test_admin_delete_user_cleanup_and_active_session_visibility():
     remaining_emails = {r["email"] for r in client.get("/api/v1/admin/users", headers=admin_headers).json()}
     assert "friend@example.com" not in remaining_emails
     assert "e2e_9999@example.com" not in remaining_emails
+
+
+def test_stale_server_marked_offline_after_timeout():
+    from datetime import datetime, timedelta, timezone
+    from app.models.entities import VpnServer
+
+    hb = client.post(
+        "/api/v1/servers/heartbeat",
+        headers={"X-Node-Secret": os.environ["NODE_AGENT_SHARED_SECRET"]},
+        json={
+            "server_id": "in-bom-01",
+            "endpoint_host": "203.0.113.55",
+            "listen_port": 51820,
+            "server_public_key": gen_wg_public_key(),
+            "reality_port": 443,
+            "reality_public_key": gen_wg_public_key(),
+            "reality_short_id": "a1b2c3d4e5f60718",
+            "reality_sni": "www.cloudflare.com",
+            "shadowsocks_port": 8443,
+            "shadowsocks_method": "2022-blake3-aes-256-gcm",
+            "shadowsocks_server_psk": gen_wg_public_key(),
+            "latency_ms": 21,
+            "load_percent": 15.0,
+            "cpu_percent": 10.0,
+            "ram_percent": 25.0,
+            "active_peers": 0,
+            "rx_bytes": 0,
+            "tx_bytes": 0,
+            "peers": [],
+        },
+    )
+    assert hb.status_code == 200
+    assert client.get("/api/v1/servers/fastest").status_code == 200
+    assert client.get("/api/v1/health").json()["servers_online"] == 1
+
+    # Simulate the exit node stopping without sending a clean offline heartbeat
+    db = SessionLocal()
+    try:
+        node = db.query(VpnServer).filter(VpnServer.id == "in-bom-01").first()
+        assert node is not None
+        node.last_heartbeat_at = datetime.now(timezone.utc) - timedelta(seconds=180)
+        db.commit()
+    finally:
+        db.close()
+
+    servers = {s["id"]: s for s in client.get("/api/v1/servers").json()}
+    assert servers["in-bom-01"]["status"] == "offline"
+    assert servers["in-bom-01"]["latency_ms"] is None
+    assert servers["sg-sin-01"]["status"] == "planned"
+    assert client.get("/api/v1/servers/fastest").status_code == 503
+    assert client.get("/api/v1/health").json()["servers_online"] == 0

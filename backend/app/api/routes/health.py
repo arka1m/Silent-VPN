@@ -9,7 +9,10 @@ router = APIRouter(tags=["health"])
 
 @router.get("/health")
 def health_check(db: Session = Depends(get_db)) -> dict:
+    from app.api.routes.servers import reconcile_stale_servers
+
     db.execute(text("SELECT 1"))
+    reconcile_stale_servers(db)
     total_servers = db.scalar(select(func.count()).select_from(VpnServer)) or 0
     online_servers = (
         db.scalar(

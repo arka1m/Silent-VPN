@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -164,6 +164,27 @@ function formatDuration(totalSec: number): string {
   return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
 }
 
+class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function parseJwtExpMs(token: string | null | undefined): number | null {
+  if (!token) return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length < 2) return null;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = JSON.parse(atob(b64)) as { exp?: number };
+    return typeof json.exp === 'number' ? json.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 async function apiJson<T>(
   baseUrl: string,
   path: string,
@@ -179,7 +200,14 @@ async function apiJson<T>(
     headers.set('Authorization', `Bearer ${token}`);
   }
   const url = `${baseUrl.replace(/\/+$/, '')}${path}`;
-  const res = await fetch(url, { ...options, headers });
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15000);
+  let res: Response;
+  try {
+    res = await fetch(url, { ...options, headers, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
   const text = await res.text();
   let parsed: Record<string, unknown> = {};
   try {
@@ -188,7 +216,10 @@ async function apiJson<T>(
     parsed = {};
   }
   if (!res.ok) {
-    throw new Error(String(parsed.detail || `Request failed (HTTP ${res.status})`));
+    const msg =
+      (typeof parsed.detail === 'string' && parsed.detail) ||
+      `Request failed (HTTP ${res.status})`;
+    throw new ApiError(res.status, msg);
   }
   return parsed as T;
 }
@@ -251,14 +282,105 @@ export default function App() {
     localStorage.setItem(API_URL_STORAGE_KEY, clean);
   };
 
-  const persistSession = (next: AuthSession | null) => {
+  const sessionRef = useRef<AuthSession | null>(session);
+  const inflightRefreshRef = useRef<Promise<AuthSession | null> | null>(null);
+
+  const persistSession = useCallback((next: AuthSession | null) => {
+    sessionRef.current = next;
     setSession(next);
     if (next) {
       localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(next));
     } else {
       localStorage.removeItem(TOKEN_STORAGE_KEY);
     }
-  };
+  }, []);
+
+  const refreshSessionSingleFlight = useCallback(async (): Promise<AuthSession | null> => {
+    if (inflightRefreshRef.current) return inflightRefreshRef.current;
+
+    inflightRefreshRef.current = (async () => {
+      const cur = sessionRef.current;
+      if (!cur) return null;
+
+      // 1. Try single-use refresh token rotation first
+      if (cur.refresh_token) {
+        try {
+          const rotated = await apiJson<AuthSession>(apiBaseUrl, '/auth/refresh', {
+            method: 'POST',
+            body: JSON.stringify({ refresh_token: cur.refresh_token }),
+          });
+          persistSession(rotated);
+          return rotated;
+        } catch (err) {
+          // Only fall through on explicit 401/403 (revoked/expired); keep session intact on offline backend
+          if (!(err instanceof ApiError) || (err.status !== 401 && err.status !== 403)) {
+            return null;
+          }
+        }
+      }
+
+      // 2. Fallback to DPAPI-protected local vault credentials when user enabled auto-login
+      if (bridge) {
+        try {
+          const vault = await bridge.loadVault();
+          const saved = vault.accounts?.find(
+            (a) => a.email.toLowerCase() === cur.user.email.toLowerCase()
+          );
+          if (vault.autoLogin && saved?.password) {
+            const relogged = await apiJson<AuthSession>(apiBaseUrl, '/auth/login', {
+              method: 'POST',
+              body: JSON.stringify({ email: saved.email, password: saved.password }),
+            });
+            persistSession(relogged);
+            return relogged;
+          }
+        } catch {
+          // Fall through to expire cleanly
+        }
+      }
+
+      persistSession(null);
+      setAuthMode('login');
+      setAuthError('Your session expired. Please sign in again.');
+      return null;
+    })().finally(() => {
+      inflightRefreshRef.current = null;
+    });
+
+    return inflightRefreshRef.current;
+  }, [apiBaseUrl, bridge, persistSession]);
+
+  const ensureValidToken = useCallback(async (): Promise<string | null> => {
+    const cur = sessionRef.current;
+    if (!cur?.access_token) return null;
+    const expMs = parseJwtExpMs(cur.access_token);
+    if (expMs !== null && expMs <= Date.now() + 60000) {
+      const refreshed = await refreshSessionSingleFlight();
+      return refreshed?.access_token ?? null;
+    }
+    return cur.access_token;
+  }, [refreshSessionSingleFlight]);
+
+  const authApiJson = useCallback(
+    async <T,>(path: string, options: RequestInit = {}, _retried: boolean = false): Promise<T> => {
+      const token = await ensureValidToken();
+      if (!token) {
+        throw new ApiError(401, 'Session expired. Please sign in again.');
+      }
+      try {
+        return await apiJson<T>(apiBaseUrl, path, options, token);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401 && !_retried) {
+          const refreshed = await refreshSessionSingleFlight();
+          if (refreshed?.access_token) {
+            return authApiJson<T>(path, options, true);
+          }
+        }
+        throw err;
+      }
+    },
+    [apiBaseUrl, ensureValidToken, refreshSessionSingleFlight]
+  );
 
   const refreshEngine = useCallback(async () => {
     if (!bridge) return;
@@ -287,26 +409,28 @@ export default function App() {
       setBackendOnline(false);
     }
 
-    if (!session?.access_token) return;
+    if (!sessionRef.current?.access_token) return;
     try {
       const [me, sub, devs] = await Promise.all([
-        apiJson<UserProfile>(apiBaseUrl, '/users/me', {}, session.access_token),
-        apiJson<SubscriptionStatus>(apiBaseUrl, '/users/me/subscription', {}, session.access_token),
-        apiJson<DeviceRecord[]>(apiBaseUrl, '/devices', {}, session.access_token),
+        authApiJson<UserProfile>('/users/me'),
+        authApiJson<SubscriptionStatus>('/users/me/subscription'),
+        authApiJson<DeviceRecord[]>('/devices'),
       ]);
       setDevices(devs);
       setSubscription(sub);
+      const curSess = sessionRef.current;
       if (
-        me.role !== session.user.role ||
-        me.plan_tier !== session.user.plan_tier ||
-        me.full_name !== session.user.full_name
+        curSess &&
+        (me.role !== curSess.user.role ||
+          me.plan_tier !== curSess.user.plan_tier ||
+          me.full_name !== curSess.user.full_name)
       ) {
-        persistSession({ ...session, user: me });
+        persistSession({ ...curSess, user: me });
       }
       if (me.role === 'admin') {
         const [ov, users] = await Promise.all([
-          apiJson<AdminOverview>(apiBaseUrl, '/admin/overview', {}, session.access_token),
-          apiJson<UserProfile[]>(apiBaseUrl, '/admin/users', {}, session.access_token),
+          authApiJson<AdminOverview>('/admin/overview'),
+          authApiJson<UserProfile[]>('/admin/users'),
         ]);
         setAdminOverview(ov);
         setAdminUsers(users);
@@ -314,12 +438,10 @@ export default function App() {
         setAdminOverview(null);
         setAdminUsers([]);
       }
-    } catch (err) {
-      if (err instanceof Error && err.message.includes('401')) {
-        persistSession(null);
-      }
+    } catch {
+      // authApiJson already handles 401 refresh + session expiry cleanly
     }
-  }, [apiBaseUrl, session]);
+  }, [apiBaseUrl, authApiJson, persistSession]);
 
   useEffect(() => {
     refreshEngine();
@@ -337,6 +459,18 @@ export default function App() {
     const timer = setInterval(refreshControlPlane, 12000);
     return () => clearInterval(timer);
   }, [refreshControlPlane]);
+
+  // Proactive background token renewal 2 minutes prior to expiration
+  useEffect(() => {
+    if (!session?.access_token || !session?.refresh_token) return;
+    const expMs = parseJwtExpMs(session.access_token);
+    if (!expMs) return;
+    const delayMs = Math.max(15000, expMs - Date.now() - 120000);
+    const timer = window.setTimeout(() => {
+      void refreshSessionSingleFlight();
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [session?.access_token, session?.refresh_token, refreshSessionSingleFlight]);
 
   // Load locally remembered accounts from Windows DPAPI / OS Keychain vault and auto-login if enabled
   useEffect(() => {
@@ -431,6 +565,15 @@ export default function App() {
     if (bridge && engine?.tunnel_state === 'connected') {
       await bridge.disconnect();
     }
+    const cur = sessionRef.current;
+    if (cur?.refresh_token) {
+      await apiJson(
+        apiBaseUrl,
+        '/auth/logout',
+        { method: 'POST', body: JSON.stringify({ refresh_token: cur.refresh_token }) },
+        cur.access_token
+      ).catch(() => {});
+    }
     setManualSignedOut(true);
     persistSession(null);
     setDevices([]);
@@ -512,12 +655,7 @@ export default function App() {
       let targetServer = servers.find((s) => s.id === (overrideServerId || selectedServerId));
       if (!overrideServerId || !targetServer || targetServer.status !== 'online') {
         try {
-          const fastest = await apiJson<Record<string, unknown>>(
-            apiBaseUrl,
-            '/servers/fastest',
-            {},
-            session.access_token
-          );
+          const fastest = await authApiJson<Record<string, unknown>>('/servers/fastest');
           targetServer = normalizeServer(fastest);
         } catch {
           const onlineFallback = servers.find(
@@ -552,7 +690,7 @@ export default function App() {
       setActionMsg(`Provisioning encrypted key for ${targetServer.city}...`);
 
       // 3. Reuse matching local key device or provision fresh one (free plan auto-rotation)
-      const currentDevs = await apiJson<DeviceRecord[]>(apiBaseUrl, '/devices', {}, session.access_token);
+      const currentDevs = await authApiJson<DeviceRecord[]>('/devices');
       let activeDev: DeviceRecord | undefined;
       for (const dev of currentDevs) {
         if (!dev.is_revoked && dev.server_id === targetServer.id) {
@@ -565,15 +703,9 @@ export default function App() {
       }
 
       if (!activeDev) {
-        const subInfo = await apiJson<SubscriptionStatus>(
-          apiBaseUrl,
-          '/users/me/subscription',
-          {},
-          session.access_token
-        );
+        const subInfo = await authApiJson<SubscriptionStatus>('/users/me/subscription');
         if (currentDevs.length >= subInfo.max_devices && currentDevs.length > 0) {
-          // Rotate oldest device cleanly so single-device Free plan never blocks Quick Connect
-          await apiJson(apiBaseUrl, `/devices/${currentDevs[0].id}`, { method: 'DELETE' }, session.access_token);
+          await authApiJson(`/devices/${currentDevs[0].id}`, { method: 'DELETE' });
         }
         const pubKey = await bridge.keygen();
         const osLabel =
@@ -582,36 +714,58 @@ export default function App() {
             : curStatus.platform === 'linux'
               ? 'linux'
               : 'windows';
-        activeDev = await apiJson<DeviceRecord>(
-          apiBaseUrl,
-          '/devices',
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              server_id: targetServer.id,
-              device_name: `Desktop-${targetServer.countryCode}`,
-              platform: osLabel,
-              transport_mode: effectiveTransport,
-              public_key: pubKey,
-            }),
-          },
-          session.access_token
-        );
+        activeDev = await authApiJson<DeviceRecord>('/devices', {
+          method: 'POST',
+          body: JSON.stringify({
+            server_id: targetServer.id,
+            device_name: `Desktop-${targetServer.countryCode}`,
+            platform: osLabel,
+            transport_mode: effectiveTransport,
+            public_key: pubKey,
+          }),
+        });
         setActionMsg(`Syncing key with ${targetServer.city} exit node...`);
         await new Promise((r) => setTimeout(r, 2500));
       }
 
+      const freshAccessToken = await ensureValidToken();
+      if (!freshAccessToken) {
+        throw new Error('Authentication session expired. Please sign in again.');
+      }
+
       setActionMsg(`Establishing ${effectiveTransport.toUpperCase()} (${activeMode === 'tun' ? 'Wi-Fi TUN' : 'Proxy'}) to ${targetServer.city}...`);
-      const nextStatus = await bridge.connect({
-        apiBaseUrl,
-        accessToken: session.access_token,
-        deviceId: activeDev.id,
-        devicePublicKey: activeDev.public_key,
-        transportMode: effectiveTransport,
-        dnsMode: effectiveDns,
-        routeSystemProxy,
-        tunnelMode: activeMode,
-      });
+      let nextStatus: DesktopEngineStatus;
+      try {
+        nextStatus = await bridge.connect({
+          apiBaseUrl,
+          accessToken: freshAccessToken,
+          deviceId: activeDev.id,
+          devicePublicKey: activeDev.public_key,
+          transportMode: effectiveTransport,
+          dnsMode: effectiveDns,
+          routeSystemProxy,
+          tunnelMode: activeMode,
+        });
+      } catch (connErr) {
+        if (connErr instanceof Error && /expired|invalid.*access token|401/i.test(connErr.message)) {
+          const renewed = await refreshSessionSingleFlight();
+          if (!renewed?.access_token) {
+            throw new Error('Session expired. Please sign in again.');
+          }
+          nextStatus = await bridge.connect({
+            apiBaseUrl,
+            accessToken: renewed.access_token,
+            deviceId: activeDev.id,
+            devicePublicKey: activeDev.public_key,
+            transportMode: effectiveTransport,
+            dnsMode: effectiveDns,
+            routeSystemProxy,
+            tunnelMode: activeMode,
+          });
+        } else {
+          throw connErr;
+        }
+      }
       setEngine(nextStatus);
       setActionMsg(
         nextStatus.tun_active
@@ -652,7 +806,7 @@ export default function App() {
   const handleDeleteDevice = async (id: number) => {
     if (!session) return;
     try {
-      await apiJson(apiBaseUrl, `/devices/${id}`, { method: 'DELETE' }, session.access_token);
+      await authApiJson(`/devices/${id}`, { method: 'DELETE' });
       setActionMsg(`Device #${id} removed.`);
       refreshControlPlane();
     } catch (err) {
@@ -664,7 +818,7 @@ export default function App() {
     if (!session) return;
     const nextPlan = u.plan_tier === 'premium' ? 'free' : 'premium';
     try {
-      await apiJson(apiBaseUrl, `/admin/users/${u.id}/plan?plan_tier=${nextPlan}`, { method: 'POST' }, session.access_token);
+      await authApiJson(`/admin/users/${u.id}/plan?plan_tier=${nextPlan}`, { method: 'POST' });
       refreshControlPlane();
     } catch (err) {
       setActionErr(err instanceof Error ? err.message : 'Plan update failed.');
@@ -675,7 +829,7 @@ export default function App() {
     if (!session) return;
     const nextRole = u.role === 'admin' ? 'user' : 'admin';
     try {
-      await apiJson(apiBaseUrl, `/admin/users/${u.id}/role?role=${nextRole}`, { method: 'POST' }, session.access_token);
+      await authApiJson(`/admin/users/${u.id}/role?role=${nextRole}`, { method: 'POST' });
       refreshControlPlane();
     } catch (err) {
       setActionErr(err instanceof Error ? err.message : 'Role update failed.');
@@ -685,7 +839,7 @@ export default function App() {
   const handleAdminDeleteUser = async (u: UserProfile) => {
     if (!session || u.id === session.user.id) return;
     try {
-      await apiJson(apiBaseUrl, `/admin/users/${u.id}`, { method: 'DELETE' }, session.access_token);
+      await authApiJson(`/admin/users/${u.id}`, { method: 'DELETE' });
       setActionMsg(`Removed account ${u.email}.`);
       refreshControlPlane();
     } catch (err) {
@@ -696,11 +850,9 @@ export default function App() {
   const handleAdminCleanupTests = async () => {
     if (!session) return;
     try {
-      const res = await apiJson<{ deleted_users: number }>(
-        apiBaseUrl,
+      const res = await authApiJson<{ deleted_users: number }>(
         '/admin/users/cleanup-test-accounts',
-        { method: 'POST' },
-        session.access_token
+        { method: 'POST' }
       );
       setActionMsg(`Cleaned up ${res.deleted_users} test account(s).`);
       refreshControlPlane();

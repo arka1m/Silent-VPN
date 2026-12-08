@@ -15,6 +15,11 @@ function renderAtRoute(route: string) {
 
 afterEach(() => {
   sessionStorage.clear();
+  try {
+    localStorage?.clear?.();
+  } catch {
+    // ignore storage mock errors
+  }
   vi.unstubAllGlobals();
 });
 
@@ -139,5 +144,46 @@ describe('SILENT VPN Frontend', () => {
       'href',
       'https://github.com/arka1m/Silent-VPN/releases/download/android-latest/silent-vpn-android.apk'
     );
+  });
+
+  it('auto-refreshes expired access token once on 401 without refresh loops', async () => {
+    const { setAuthTokenHandlers, fetchMyDevices } = await import('../src/services/apiClient');
+    let calls = 0;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      calls += 1;
+      const authHeader = new Headers(init?.headers).get('Authorization');
+      if (authHeader === 'Bearer expired-jwt') {
+        return new Response(JSON.stringify({ detail: 'Invalid or expired access token.' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const refresher = vi.fn(async () => 'fresh-jwt');
+    setAuthTokenHandlers({ refreshAccessToken: refresher });
+    const res = await fetchMyDevices('expired-jwt');
+    expect(res).toEqual([]);
+    expect(refresher).toHaveBeenCalledTimes(1);
+    expect(calls).toBe(2);
+
+    // Must never loop infinitely if the refreshed token also returns 401
+    const always401 = vi.fn(async () =>
+      new Response(JSON.stringify({ detail: 'Invalid or expired access token.' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', always401);
+    const onFail = vi.fn();
+    setAuthTokenHandlers({ refreshAccessToken: vi.fn(async () => 'still-bad'), onAuthFailure: onFail });
+    await expect(fetchMyDevices('bad-jwt')).rejects.toThrow(/Invalid or expired access token/i);
+    expect(always401).toHaveBeenCalledTimes(2);
+    setAuthTokenHandlers(null);
   });
 });
