@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { SilentDesktopEngine } = require('./engine.cjs');
+const { runFullDiagnostics } = require('./diagnostics.cjs');
 
 const VAULT_FILE = path.join(os.homedir(), '.silentvpn', 'vault.json');
 
@@ -278,6 +279,18 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('engine:publicIp', () => engine.checkPublicIp());
+
+  ipcMain.handle('engine:diagnose', (_e, payload) =>
+    runFullDiagnostics({
+      apiBaseUrl: payload?.apiBaseUrl,
+      accessToken: payload?.accessToken,
+      engineStatus: engine.getStatus(),
+      serverEndpointHost: payload?.serverEndpointHost,
+      serverPort: payload?.serverPort,
+      serverStatus: payload?.serverStatus,
+      serverId: payload?.serverId,
+    })
+  );
 
   ipcMain.handle('vault:load', () => loadDecryptedVault());
   ipcMain.handle('vault:save', (_e, payload) => {

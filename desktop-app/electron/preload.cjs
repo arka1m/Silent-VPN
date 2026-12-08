@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('silentDesktop', {
   connect: (payload) => ipcRenderer.invoke('engine:connect', payload),
   disconnect: () => ipcRenderer.invoke('engine:disconnect'),
   publicIp: () => ipcRenderer.invoke('engine:publicIp'),
+  diagnose: (payload) => ipcRenderer.invoke('engine:diagnose', payload),
   loadVault: () => ipcRenderer.invoke('vault:load'),
   saveVault: (payload) => ipcRenderer.invoke('vault:save', payload),
   setAutoLogin: (enabled) => ipcRenderer.invoke('vault:setAutoLogin', enabled),

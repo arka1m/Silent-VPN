@@ -60,6 +60,8 @@ interface DesktopEngineStatus {
   socks_proxy: string | null;
   http_proxy: string | null;
   system_proxy_enabled: boolean;
+  mtu?: number;
+  ipv6_mode?: 'block_leak' | 'dual';
   installed_binaries: {
     xray: string | null;
     singbox: string | null;
@@ -94,6 +96,46 @@ interface DesktopVault {
   accounts: VaultAccount[];
 }
 
+interface NetworkDiagnosticsIssue {
+  code: string;
+  severity: 'blocker' | 'warning' | 'info';
+  title: string;
+  detail: string;
+}
+
+interface ApplicationCompatItem {
+  id: string;
+  name: string;
+  category: string;
+  via: 'tunnel' | 'tun' | 'direct';
+  latency_ms: number;
+  status: 'ok' | 'degraded' | 'blocked_or_unreachable';
+  root_cause: string;
+  detail: string;
+}
+
+interface NetworkDiagnosticsReport {
+  timestamp: string;
+  tunnel_context: {
+    tunnel_state: string;
+    mode: 'tun' | 'proxy' | 'direct';
+    mtu: number;
+    ipv6_mode: string;
+  };
+  issues: NetworkDiagnosticsIssue[];
+  checks: {
+    captive_portal: { status: string; detected: boolean; latency_ms: number; portal_url?: string; detail: string };
+    dns: { status: string; latency_ms: number; resolver_mode: string; detail: string };
+    control_plane: { status: string; latency_ms?: number; detail: string };
+    vpn_endpoint: { status: string; latency_ms?: number; detail: string };
+    tcp_baseline: { ok: boolean; latency_ms: number; error: string | null };
+    udp: { status: string; udp_supported: boolean; server: string; latency_ms: number; detail: string };
+    mtu: { status: string; recommended_mtu: number; packet_loss_percent: number | null; avg_rtt_ms: number | null; detail: string };
+    ipv4_ipv6: { status: string; host_global_ipv6_count: number; tunnel_ipv6_shield: boolean; detail: string };
+  };
+  applications: ApplicationCompatItem[];
+}
+
 interface SilentDesktopBridge {
   getStatus: () => Promise<DesktopEngineStatus>;
   keygen: () => Promise<string>;
@@ -110,9 +152,19 @@ interface SilentDesktopBridge {
     dnsMode: DnsProtectionMode;
     routeSystemProxy: boolean;
     tunnelMode: 'tun' | 'proxy';
+    mtu?: number;
+    ipv6Mode?: 'block_leak' | 'dual';
   }) => Promise<DesktopEngineStatus>;
   disconnect: () => Promise<DesktopEngineStatus>;
   publicIp: () => Promise<{ public_ip: string; via_tunnel: boolean }>;
+  diagnose: (payload: {
+    apiBaseUrl: string;
+    accessToken?: string;
+    serverEndpointHost?: string | null;
+    serverPort?: number;
+    serverStatus?: string;
+    serverId?: string;
+  }) => Promise<NetworkDiagnosticsReport>;
   loadVault: () => Promise<DesktopVault>;
   saveVault: (payload: {
     email: string;
@@ -135,7 +187,12 @@ declare global {
 const TOKEN_STORAGE_KEY = 'silent_desktop_auth_v1';
 const API_URL_STORAGE_KEY = 'silent_desktop_api_url_v1';
 
-function normalizeServer(raw: Record<string, unknown>): ServerLocation {
+type DesktopServerLocation = ServerLocation & {
+  realityPort?: number;
+  shadowsocksPort?: number;
+};
+
+function normalizeServer(raw: Record<string, unknown>): DesktopServerLocation {
   return {
     id: String(raw.id ?? ''),
     country: String(raw.country ?? ''),
@@ -147,6 +204,8 @@ function normalizeServer(raw: Record<string, unknown>): ServerLocation {
     protocol: 'WireGuard',
     endpointHost: (raw.endpointHost ?? raw.endpoint_host ?? null) as string | null,
     listenPort: typeof raw.listenPort === 'number' ? raw.listenPort : typeof raw.listen_port === 'number' ? raw.listen_port : undefined,
+    realityPort: typeof raw.realityPort === 'number' ? raw.realityPort : typeof raw.reality_port === 'number' ? raw.reality_port : undefined,
+    shadowsocksPort: typeof raw.shadowsocksPort === 'number' ? raw.shadowsocksPort : typeof raw.shadowsocks_port === 'number' ? raw.shadowsocks_port : undefined,
     latencyMs: typeof raw.latencyMs === 'number' ? raw.latencyMs : typeof raw.latency_ms === 'number' ? raw.latency_ms : null,
     loadPercent: typeof raw.loadPercent === 'number' ? raw.loadPercent : typeof raw.load_percent === 'number' ? raw.load_percent : null,
     activePeers: typeof raw.activePeers === 'number' ? raw.activePeers : typeof raw.active_peers === 'number' ? raw.active_peers : undefined,
@@ -255,7 +314,7 @@ export default function App() {
 
   // App state
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
-  const [servers, setServers] = useState<ServerLocation[]>(PLANNED_SERVER_LOCATIONS);
+  const [servers, setServers] = useState<DesktopServerLocation[]>(PLANNED_SERVER_LOCATIONS);
   const [selectedServerId, setSelectedServerId] = useState<string>('local-dev-01');
   const [serverQuery, setServerQuery] = useState('');
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
@@ -269,12 +328,17 @@ export default function App() {
   const [dnsMode, setDnsMode] = useState<DnsProtectionMode>('malware');
   const [tunnelMode, setTunnelMode] = useState<'tun' | 'proxy'>('tun');
   const [routeSystemProxy, setRouteSystemProxy] = useState(true);
+  const [mtuSetting, setMtuSetting] = useState<number>(1280);
+  const [ipv6Mode, setIpv6Mode] = useState<'block_leak' | 'dual'>('block_leak');
   const [connecting, setConnecting] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [publicIpInfo, setPublicIpInfo] = useState<{ public_ip: string; via_tunnel: boolean } | null>(null);
   const [checkingIp, setCheckingIp] = useState(false);
-  const [railTab, setRailTab] = useState<'locations' | 'devices' | 'account' | 'admin'>('locations');
+  const [diagReport, setDiagReport] = useState<NetworkDiagnosticsReport | null>(null);
+  const [runningDiag, setRunningDiag] = useState(false);
+  const [diagError, setDiagError] = useState<string | null>(null);
+  const [railTab, setRailTab] = useState<'locations' | 'devices' | 'diagnostics' | 'account' | 'admin'>('locations');
 
   const saveApiBase = (val: string) => {
     const clean = val.trim().replace(/\/+$/, '');
@@ -745,6 +809,8 @@ export default function App() {
           dnsMode: effectiveDns,
           routeSystemProxy,
           tunnelMode: activeMode,
+          mtu: mtuSetting,
+          ipv6Mode,
         });
       } catch (connErr) {
         if (connErr instanceof Error && /expired|invalid.*access token|401/i.test(connErr.message)) {
@@ -761,6 +827,8 @@ export default function App() {
             dnsMode: effectiveDns,
             routeSystemProxy,
             tunnelMode: activeMode,
+            mtu: mtuSetting,
+            ipv6Mode,
           });
         } else {
           throw connErr;
@@ -800,6 +868,37 @@ export default function App() {
       setActionErr(err instanceof Error ? err.message : 'Public IP lookup failed.');
     } finally {
       setCheckingIp(false);
+    }
+  };
+
+  const handleRunDiagnostics = async () => {
+    if (!bridge) return;
+    setRailTab('diagnostics');
+    setRunningDiag(true);
+    setDiagError(null);
+    try {
+      const token = (await ensureValidToken()) || session?.access_token;
+      const targetSrv = servers.find((s) => s.id === (engine?.active_server_id || selectedServerId)) || servers[0];
+      const probePort =
+        transportMode === 'shadowsocks-2022'
+          ? targetSrv?.shadowsocksPort || 8443
+          : targetSrv?.realityPort || targetSrv?.listenPort || 443;
+      const report = await bridge.diagnose({
+        apiBaseUrl,
+        accessToken: token,
+        serverEndpointHost: targetSrv?.endpointHost,
+        serverPort: probePort,
+        serverStatus: targetSrv?.status,
+        serverId: targetSrv?.id,
+      });
+      setDiagReport(report);
+      if (report.checks.mtu?.recommended_mtu && !isConnected) {
+        setMtuSetting(report.checks.mtu.recommended_mtu);
+      }
+    } catch (err) {
+      setDiagError(err instanceof Error ? err.message : 'Network diagnostics failed.');
+    } finally {
+      setRunningDiag(false);
     }
   };
 
@@ -1408,10 +1507,10 @@ export default function App() {
             </div>
 
             {/* Rail Navigation Tabs */}
-            <div className="grid shrink-0 grid-cols-4 border-b border-emerald-950/60 bg-[#040706] text-[11px] font-semibold">
+            <div className="flex shrink-0 items-stretch border-b border-emerald-950/60 bg-[#040706] text-[11px] font-semibold">
               <button
                 onClick={() => setRailTab('locations')}
-                className={`flex items-center justify-center gap-1 py-2.5 transition ${
+                className={`flex flex-1 items-center justify-center gap-1 py-2.5 transition ${
                   railTab === 'locations'
                     ? 'border-b-2 border-emerald-400 text-emerald-300'
                     : 'text-zinc-500 hover:text-zinc-200'
@@ -1422,7 +1521,7 @@ export default function App() {
               </button>
               <button
                 onClick={() => setRailTab('devices')}
-                className={`flex items-center justify-center gap-1 py-2.5 transition ${
+                className={`flex flex-1 items-center justify-center gap-1 py-2.5 transition ${
                   railTab === 'devices'
                     ? 'border-b-2 border-emerald-400 text-emerald-300'
                     : 'text-zinc-500 hover:text-zinc-200'
@@ -1432,8 +1531,19 @@ export default function App() {
                 Keys ({devices.length})
               </button>
               <button
+                onClick={() => setRailTab('diagnostics')}
+                className={`flex flex-1 items-center justify-center gap-1 py-2.5 transition ${
+                  railTab === 'diagnostics'
+                    ? 'border-b-2 border-emerald-400 text-emerald-300'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                <Activity className="h-3.5 w-3.5" />
+                Diag
+              </button>
+              <button
                 onClick={() => setRailTab('account')}
-                className={`flex items-center justify-center gap-1 py-2.5 transition ${
+                className={`flex flex-1 items-center justify-center gap-1 py-2.5 transition ${
                   railTab === 'account'
                     ? 'border-b-2 border-emerald-400 text-emerald-300'
                     : 'text-zinc-500 hover:text-zinc-200'
@@ -1445,7 +1555,7 @@ export default function App() {
               {session.user.role === 'admin' && (
                 <button
                   onClick={() => setRailTab('admin')}
-                  className={`flex items-center justify-center gap-1 py-2.5 transition ${
+                  className={`flex flex-1 items-center justify-center gap-1 py-2.5 transition ${
                     railTab === 'admin'
                       ? 'border-b-2 border-emerald-400 text-emerald-300'
                       : 'text-zinc-500 hover:text-zinc-200'
@@ -1574,8 +1684,156 @@ export default function App() {
                 </div>
               )}
 
+              {railTab === 'diagnostics' && (
+                <div className="space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between rounded-xl border border-emerald-950/70 bg-[#040706] p-2.5">
+                    <div>
+                      <div className="font-semibold text-white">Network &amp; App Diagnostics</div>
+                      <div className="text-[10px] text-zinc-500">
+                        Captive portal, DNS, UDP/TCP, MTU &amp; 10 app probes
+                      </div>
+                    </div>
+                    <button
+                      onClick={handleRunDiagnostics}
+                      disabled={runningDiag}
+                      className="rounded-lg bg-emerald-500 px-2.5 py-1.5 text-[11px] font-bold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                    >
+                      {runningDiag ? 'Testing...' : 'Run Audit'}
+                    </button>
+                  </div>
+
+                  {diagError && (
+                    <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-2.5 text-[11px] text-rose-300">
+                      {diagError}
+                    </div>
+                  )}
+
+                  {!diagReport && !runningDiag && (
+                    <div className="rounded-xl border border-emerald-950/50 bg-[#040706]/50 p-4 text-center text-[11px] text-zinc-400">
+                      Click <strong className="text-emerald-300">Run Audit</strong> to inspect Wi-Fi captive portals, DNS resolution, MTU, UDP STUN, firewall policy restrictions, and app compatibility.
+                    </div>
+                  )}
+
+                  {diagReport && (
+                    <>
+                      {diagReport.issues.length === 0 ? (
+                        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-[11px] text-emerald-300">
+                          No network blockers detected. Tunnel context: {diagReport.tunnel_context.mode.toUpperCase()} • MTU {diagReport.tunnel_context.mtu}.
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {diagReport.issues.map((issue) => (
+                            <div
+                              key={issue.code}
+                              className={`rounded-xl border p-2.5 text-[11px] ${
+                                issue.severity === 'blocker'
+                                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                                  : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                              }`}
+                            >
+                              <div className="font-bold">{issue.title}</div>
+                              <div className="mt-0.5 text-[10px] opacity-90">{issue.detail}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="rounded-xl border border-emerald-950/70 bg-[#040706] p-2.5 space-y-1.5">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                          Infrastructure Checks
+                        </div>
+                        {[
+                          ['Captive Portal', diagReport.checks.captive_portal.status, diagReport.checks.captive_portal.detail],
+                          ['DNS', diagReport.checks.dns.status, `${diagReport.checks.dns.resolver_mode} (${diagReport.checks.dns.latency_ms}ms)`],
+                          ['Control Plane', diagReport.checks.control_plane.status, diagReport.checks.control_plane.detail],
+                          ['VPN Endpoint', diagReport.checks.vpn_endpoint.status, diagReport.checks.vpn_endpoint.detail],
+                          ['UDP / STUN', diagReport.checks.udp.status, diagReport.checks.udp.detail],
+                          ['MTU / Loss', diagReport.checks.mtu.status, diagReport.checks.mtu.detail],
+                          ['IPv4 / IPv6', diagReport.checks.ipv4_ipv6.status, diagReport.checks.ipv4_ipv6.detail],
+                        ].map(([label, st, detail]) => (
+                          <div key={String(label)} className="border-t border-emerald-950/50 pt-1.5 first:border-t-0 first:pt-0">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-semibold text-zinc-200">{label}</span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-mono text-[9px] uppercase ${
+                                  st === 'ok' || st === 'clear' || st === 'shielded' || st === 'ipv4_only'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : st === 'captive_portal' || st === 'policy_blocked' || st === 'dns_failure' || st === 'auth_failure' || st === 'tcp_failure' || st === 'packet_loss'
+                                      ? 'bg-rose-500/20 text-rose-300'
+                                      : 'bg-amber-500/20 text-amber-300'
+                                }`}
+                              >
+                                {st}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-zinc-400">{detail}</div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="rounded-xl border border-emerald-950/70 bg-[#040706] p-2.5 space-y-1.5">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                          Application Compatibility ({diagReport.applications.filter((a) => a.status === 'ok').length}/{diagReport.applications.length} OK)
+                        </div>
+                        {diagReport.applications.map((appItem) => (
+                          <div key={appItem.id} className="border-t border-emerald-950/50 pt-1.5 first:border-t-0 first:pt-0">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-semibold text-white">{appItem.name}</span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-mono text-[9px] uppercase ${
+                                  appItem.status === 'ok'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : appItem.status === 'degraded'
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : 'bg-rose-500/20 text-rose-300'
+                                }`}
+                              >
+                                {appItem.status === 'ok' ? `OK · ${appItem.latency_ms}ms` : appItem.root_cause}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-zinc-400">{appItem.detail}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
               {railTab === 'account' && (
                 <div className="space-y-3 text-xs">
+                  <div className="rounded-xl border border-emerald-950/70 bg-[#040706] p-3 space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                      Network Compatibility Profile
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="mb-1 block text-[10px] text-zinc-400">TUN MTU</label>
+                        <select
+                          value={mtuSetting}
+                          disabled={isConnected}
+                          onChange={(e) => setMtuSetting(Number(e.target.value))}
+                          className="w-full rounded-lg border border-emerald-950/80 bg-[#070d0b] px-2 py-1 text-[11px] text-zinc-200 disabled:opacity-50"
+                        >
+                          <option value={1280}>1280 (Campus Safe)</option>
+                          <option value={1360}>1360 (Balanced)</option>
+                          <option value={1420}>1420 (Standard)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[10px] text-zinc-400">IPv6 Handling</label>
+                        <select
+                          value={ipv6Mode}
+                          disabled={isConnected}
+                          onChange={(e) => setIpv6Mode(e.target.value as 'block_leak' | 'dual')}
+                          className="w-full rounded-lg border border-emerald-950/80 bg-[#070d0b] px-2 py-1 text-[11px] text-zinc-200 disabled:opacity-50"
+                        >
+                          <option value="block_leak">Block IPv6 Leaks</option>
+                          <option value="dual">Dual-Stack Pass</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
                   <div className="rounded-xl border border-emerald-950/70 bg-[#040706] p-3 space-y-1.5">
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                       Control Plane API Endpoint
@@ -1725,6 +1983,14 @@ export default function App() {
                     </span>
                   </div>
                 )}
+                <button
+                  onClick={handleRunDiagnostics}
+                  disabled={runningDiag}
+                  className="flex items-center gap-1.5 rounded-xl border border-emerald-900/70 bg-[#08100d] px-3 py-1.5 text-xs font-medium text-emerald-300 transition hover:border-emerald-500/50 hover:bg-emerald-950/40 disabled:opacity-60"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  {runningDiag ? 'Diagnosing...' : 'Run Diagnostics'}
+                </button>
                 <button
                   onClick={handleCheckIp}
                   disabled={checkingIp}

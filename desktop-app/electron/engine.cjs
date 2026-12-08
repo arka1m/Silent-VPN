@@ -165,6 +165,8 @@ class SilentDesktopEngine {
     this.connectedAt = null;
     this.systemProxyEnabled = false;
     this.tunActive = false;
+    this.activeMtu = 1280;
+    this.activeIpv6Mode = 'block_leak';
     this.savedWinProxy = null;
     this.installer = { state: 'idle', percent: 0, message: '' };
     this.tunInstaller = { state: 'idle', percent: 0, message: '' };
@@ -261,6 +263,8 @@ class SilentDesktopEngine {
       socks_proxy: this.state === 'connected' ? '127.0.0.1:10808' : null,
       http_proxy: this.state === 'connected' ? '127.0.0.1:10809' : null,
       system_proxy_enabled: this.systemProxyEnabled,
+      mtu: this.activeMtu,
+      ipv6_mode: this.activeIpv6Mode,
       installed_binaries: {
         xray: xrayPath,
         singbox: singboxPath,
@@ -448,6 +452,7 @@ class SilentDesktopEngine {
         if (this.savedWinProxy === null) {
           let prevEnable = '0';
           let prevServer = '';
+          let prevOverride = '';
           try {
             const out = execFileSync('reg.exe', ['query', key, '/v', 'ProxyEnable'], { encoding: 'utf8', windowsHide: true });
             const m = out.match(/ProxyEnable\s+REG_DWORD\s+0x([0-9a-fA-F]+)/);
@@ -458,11 +463,18 @@ class SilentDesktopEngine {
             const m2 = out2.match(/ProxyServer\s+REG_SZ\s+(.+)/);
             if (m2) prevServer = m2[1].trim();
           } catch {}
-          this.savedWinProxy = { prevEnable, prevServer };
+          try {
+            const out3 = execFileSync('reg.exe', ['query', key, '/v', 'ProxyOverride'], { encoding: 'utf8', windowsHide: true });
+            const m3 = out3.match(/ProxyOverride\s+REG_SZ\s+(.+)/);
+            if (m3) prevOverride = m3[1].trim();
+          } catch {}
+          this.savedWinProxy = { prevEnable, prevServer, prevOverride };
         }
+        const bypassList =
+          'localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;[::1];<local>';
         execFileSync('reg.exe', ['add', key, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', '1', '/f'], { windowsHide: true });
         execFileSync('reg.exe', ['add', key, '/v', 'ProxyServer', '/t', 'REG_SZ', '/d', '127.0.0.1:10809', '/f'], { windowsHide: true });
-        execFileSync('reg.exe', ['add', key, '/v', 'ProxyOverride', '/t', 'REG_SZ', '/d', 'localhost;127.*;10.*;192.168.*;<local>', '/f'], { windowsHide: true });
+        execFileSync('reg.exe', ['add', key, '/v', 'ProxyOverride', '/t', 'REG_SZ', '/d', bypassList, '/f'], { windowsHide: true });
         this.systemProxyEnabled = true;
         this.log('[proxy] Windows system HTTP proxy routed through 127.0.0.1:10809');
       } catch (err) {
@@ -475,10 +487,13 @@ class SilentDesktopEngine {
     if (process.platform === 'win32' && this.systemProxyEnabled) {
       try {
         const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
-        const prev = this.savedWinProxy || { prevEnable: '0', prevServer: '' };
+        const prev = this.savedWinProxy || { prevEnable: '0', prevServer: '', prevOverride: '' };
         execFileSync('reg.exe', ['add', key, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', prev.prevEnable, '/f'], { windowsHide: true });
         if (prev.prevServer) {
           execFileSync('reg.exe', ['add', key, '/v', 'ProxyServer', '/t', 'REG_SZ', '/d', prev.prevServer, '/f'], { windowsHide: true });
+        }
+        if (prev.prevOverride) {
+          execFileSync('reg.exe', ['add', key, '/v', 'ProxyOverride', '/t', 'REG_SZ', '/d', prev.prevOverride, '/f'], { windowsHide: true });
         }
         this.log('[proxy] Windows system HTTP proxy restored cleanly');
       } catch {}
@@ -561,13 +576,41 @@ class SilentDesktopEngine {
     throw new Error(`Unsupported built-in desktop Xray transport '${transportMode}'.`);
   }
 
-  _buildSingBoxTunConfig(dnsMode) {
+  _buildSingBoxTunConfig(dnsMode, options = {}) {
     const dnsIpMap = {
       standard: '1.1.1.1',
       malware: '1.1.1.2',
       adblock: '94.140.14.14',
     };
     const remoteDnsIp = dnsIpMap[dnsMode] || '1.1.1.1';
+    const rawMtu = Number(options.mtu);
+    const mtu = Number.isFinite(rawMtu) ? Math.max(1280, Math.min(1480, Math.round(rawMtu))) : 1280;
+    const ipv6Mode = options.ipv6Mode === 'dual' ? 'dual' : 'block_leak';
+
+    const rules = [
+      { action: 'sniff' },
+      { protocol: 'dns', action: 'hijack-dns' },
+      { ip_is_private: true, action: 'route', outbound: 'direct-out' },
+      {
+        process_name: [
+          'xray.exe',
+          'xray',
+          'sing-box.exe',
+          'sing-box',
+          'SILENT VPN.exe',
+          'electron.exe',
+          'python.exe',
+          'uvicorn.exe',
+        ],
+        action: 'route',
+        outbound: 'direct-out',
+      },
+    ];
+    if (ipv6Mode !== 'dual') {
+      // Prevent IPv6 dual-stack traffic leaks & Happy Eyeballs stalls on IPv4 exit servers
+      rules.push({ ip_cidr: ['::/0'], action: 'reject' });
+    }
+
     return {
       log: { level: 'warn' },
       dns: {
@@ -583,7 +626,7 @@ class SilentDesktopEngine {
             type: 'local',
           },
         ],
-        strategy: 'ipv4_only',
+        strategy: ipv6Mode === 'dual' ? 'prefer_ipv4' : 'ipv4_only',
         final: 'remote-dns',
       },
       inbounds: [
@@ -591,8 +634,8 @@ class SilentDesktopEngine {
           type: 'tun',
           tag: 'tun-in',
           interface_name: 'SilentVPN',
-          address: ['172.19.0.1/30'],
-          mtu: 1400,
+          address: ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
+          mtu,
           auto_route: true,
           strict_route: false,
           stack: 'gvisor',
@@ -614,25 +657,7 @@ class SilentDesktopEngine {
       route: {
         auto_detect_interface: true,
         default_domain_resolver: 'local-dns',
-        rules: [
-          { action: 'sniff' },
-          { protocol: 'dns', action: 'hijack-dns' },
-          { ip_is_private: true, action: 'route', outbound: 'direct-out' },
-          {
-            process_name: [
-              'xray.exe',
-              'xray',
-              'sing-box.exe',
-              'sing-box',
-              'SILENT VPN.exe',
-              'electron.exe',
-              'python.exe',
-              'uvicorn.exe',
-            ],
-            action: 'route',
-            outbound: 'direct-out',
-          },
-        ],
+        rules,
         final: 'socks-out',
       },
     };
@@ -731,11 +756,17 @@ class SilentDesktopEngine {
     dnsMode,
     routeSystemProxy,
     tunnelMode,
+    mtu = 1280,
+    ipv6Mode = 'block_leak',
   }) {
     this.disconnect();
     this._cleanupOrphanedClientCores();
     this._intentionalStop = false;
     this.lastError = null;
+    const clampedMtu = Number.isFinite(Number(mtu)) ? Math.max(1280, Math.min(1480, Math.round(Number(mtu)))) : 1280;
+    const resolvedIpv6 = ipv6Mode === 'dual' ? 'dual' : 'block_leak';
+    this.activeMtu = clampedMtu;
+    this.activeIpv6Mode = resolvedIpv6;
 
     if (transportMode === 'wireguard') {
       throw new Error(
@@ -863,7 +894,15 @@ class SilentDesktopEngine {
         throw new Error('Wi-Fi TUN engine (sing-box + wintun.dll) is not installed yet. Click Install Wi-Fi TUN first.');
       }
       const tunCfgPath = path.join(CONF_DIR, `desktop-dev${deviceId}-tun.json`);
-      fs.writeFileSync(tunCfgPath, JSON.stringify(this._buildSingBoxTunConfig(dnsMode), null, 2), 'utf8');
+      fs.writeFileSync(
+        tunCfgPath,
+        JSON.stringify(
+          this._buildSingBoxTunConfig(dnsMode, { mtu: clampedMtu, ipv6Mode: resolvedIpv6 }),
+          null,
+          2
+        ),
+        'utf8'
+      );
       try {
         execFileSync(singboxBin, ['check', '-c', tunCfgPath], { cwd: BIN_DIR, windowsHide: true, timeout: 4000 });
       } catch (checkErr) {
