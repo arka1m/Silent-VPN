@@ -29,6 +29,8 @@ jobs:
 
       - name: Assemble Android Debug APK
         working-directory: android
+        env:
+          SILENT_API_URL: ${{ vars.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1' }}
         run: gradle :app:assembleDebug --no-daemon
 
       - name: Prepare named APK

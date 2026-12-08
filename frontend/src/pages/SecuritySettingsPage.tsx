@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Info, Lock, ShieldAlert } from 'lucide-react';
+import { Info, Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { DashboardLayout } from '../components/DashboardLayout';
 import { StatusBadge } from '../components/StatusBadge';
 import { useAuth } from '../context/AuthContext';
+import type { DnsProtectionMode } from '../types/vpn';
 
 interface PolicyToggle {
   id: string;
@@ -59,15 +60,97 @@ const POLICIES: PolicyToggle[] = [
 export const SecuritySettingsPage: React.FC = () => {
   const { user } = useAuth();
   const hasProAccess = Boolean(user && (user.role === 'admin' || user.plan_tier === 'premium'));
+  const [dnsMode, setDnsMode] = useState<DnsProtectionMode>(() => {
+    try {
+      const saved = typeof window !== 'undefined' ? window.localStorage?.getItem?.('silentvpn_dns_mode') : null;
+      if (saved === 'malware' || (saved === 'adblock' && hasProAccess)) return saved;
+    } catch {
+      // Ignore storage access errors in headless test environments
+    }
+    return 'standard';
+  });
   const [draftPrefs, setDraftPrefs] = useState<Record<string, boolean>>(
     Object.fromEntries(POLICIES.map((p) => [p.id, p.defaultDraft]))
   );
 
+  const selectDnsMode = (mode: DnsProtectionMode) => {
+    if (mode === 'adblock' && !hasProAccess) return;
+    setDnsMode(mode);
+    try {
+      window.localStorage?.setItem?.('silentvpn_dns_mode', mode);
+    } catch {
+      // Ignore storage write errors
+    }
+  };
+
   return (
     <DashboardLayout
-      title="Security & Anti-Leak Controls"
-      subtitle="Draft your client security profile. Enforcement occurs inside the native OS clients in Phase 7–8."
+      title="Security, Threat Shield & Anti-Leak Controls"
+      subtitle="Configure encrypted DNS Threat Protection and OS client anti-leak behavior."
     >
+      {/* Threat Shield DNS Filter (Live enforced inside tunnel configs) */}
+      <div className="glow-card mb-6 rounded-2xl border border-[#00ff88]/30 bg-[#08120e] p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-5 w-5 text-[#00ff88]" />
+            <h2 className="text-base font-bold text-white">Threat Shield Encrypted DNS Filter</h2>
+          </div>
+          <StatusBadge tone="online" label="Live Enforced in Tunnel" />
+        </div>
+        <p className="mt-2 text-xs text-zinc-300">
+          Blocks malicious phishing domains, trackers, and ads inside your VPN tunnel (surpassing standard VPNs alongside Chrome uTLS Anti-DPI stealth).
+        </p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          {[
+            {
+              id: 'standard' as const,
+              title: 'Privacy Standard',
+              desc: 'Encrypted Cloudflare DoH (1.1.1.1)',
+              proOnly: false,
+            },
+            {
+              id: 'malware' as const,
+              title: 'Malware & Phishing Shield',
+              desc: 'Blocks malware & phishing domains (1.1.1.2)',
+              proOnly: false,
+            },
+            {
+              id: 'adblock' as const,
+              title: 'Full Ad & Tracker Shield',
+              desc: 'AdGuard DoH blocks ads, trackers & malware',
+              proOnly: true,
+            },
+          ].map((opt) => {
+            const locked = opt.proOnly && !hasProAccess;
+            const active = dnsMode === opt.id && !locked;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={locked}
+                onClick={() => selectDnsMode(opt.id)}
+                className={`rounded-xl border p-3.5 text-left transition ${
+                  locked
+                    ? 'cursor-not-allowed border-amber-500/30 bg-[#040706] opacity-70'
+                    : active
+                      ? 'border-[#00ff88] bg-[#00ff88]/10'
+                      : 'border-emerald-500/20 bg-[#040706] hover:border-[#00ff88]/50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-white">{opt.title}</span>
+                  {locked && <Lock className="h-3.5 w-3.5 text-amber-300" />}
+                </div>
+                <p className="mt-1 font-mono text-[11px] text-zinc-400">{opt.desc}</p>
+                {locked && (
+                  <p className="mt-1 font-mono text-[10px] text-amber-300">PRO PLAN REQUIRED</p>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="mb-6 flex items-start gap-3 rounded-2xl border border-emerald-500/20 bg-[#08120e] p-4 text-xs text-zinc-300">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#00ff88]" />
         <span>

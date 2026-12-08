@@ -168,6 +168,7 @@ class ConnectRequest(BaseModel):
         "wireguard",
         "wireguard-over-tls443",
     ] = "vless-reality"
+    dns_mode: Literal["standard", "malware", "adblock"] = "standard"
 
 
 def _spawn_transport(cmd: list[str], log_file: Path) -> subprocess.Popen:
@@ -267,7 +268,7 @@ def connect_local_tunnel(payload: ConnectRequest) -> dict:
         with httpx.Client(timeout=10.0, trust_env=False) as client:
             resp = client.get(
                 f"{payload.api_base_url.rstrip('/')}/devices/{payload.device_id}/config",
-                params={"transport": payload.transport_mode},
+                params={"transport": payload.transport_mode, "dns_mode": payload.dns_mode},
                 headers={"Authorization": f"Bearer {payload.access_token}"},
             )
     except httpx.HTTPError as exc:

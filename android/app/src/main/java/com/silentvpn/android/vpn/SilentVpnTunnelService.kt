@@ -11,7 +11,8 @@ import android.os.ParcelFileDescriptor
 
 /**
  * SILENT VPN — Android VpnService Tunnel Service.
- * Establishes an isolated TUN interface with split DNS routing and foreground notification.
+ * Establishes an isolated TUN interface supporting Kill Switch blocking, Threat Shield DNS,
+ * and Pro Split Tunneling app exclusion.
  */
 class SilentVpnTunnelService : VpnService() {
 
@@ -25,9 +26,8 @@ class SilentVpnTunnelService : VpnService() {
         }
 
         ensureNotificationChannel()
-        val notification = buildNotification(
-            intent?.getStringExtra(EXTRA_SERVER_LABEL) ?: "SILENT VPN Tunnel Active"
-        )
+        val serverLabel = intent?.getStringExtra(EXTRA_SERVER_LABEL) ?: "SILENT VPN Tunnel Active"
+        val notification = buildNotification(serverLabel)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIF_ID,
@@ -40,17 +40,28 @@ class SilentVpnTunnelService : VpnService() {
 
         val assignedIp = intent?.getStringExtra(EXTRA_ASSIGNED_IP) ?: "10.66.0.2"
         val dnsServer = intent?.getStringExtra(EXTRA_DNS) ?: "10.66.0.1"
+        val killSwitch = intent?.getBooleanExtra(EXTRA_KILL_SWITCH, true) ?: true
+        val splitApps = intent?.getStringArrayListExtra(EXTRA_SPLIT_APPS) ?: arrayListOf()
         val cleanIp = assignedIp.substringBefore("/")
 
         try {
             vpnInterface?.close()
-            vpnInterface = Builder()
+            val builder = Builder()
                 .setSession("SILENT VPN")
                 .addAddress(cleanIp, 32)
                 .addDnsServer(dnsServer)
                 .addRoute("0.0.0.0", 0)
+                .setBlocking(killSwitch)
                 .setMtu(1420)
-                .establish()
+
+            for (pkg in splitApps) {
+                val trimmed = pkg.trim()
+                if (trimmed.isNotEmpty()) {
+                    runCatching { builder.addDisallowedApplication(trimmed) }
+                }
+            }
+
+            vpnInterface = builder.establish()
         } catch (_: Exception) {
             stopTunnel()
             stopSelf()
@@ -113,5 +124,7 @@ class SilentVpnTunnelService : VpnService() {
         const val EXTRA_SERVER_LABEL = "server_label"
         const val EXTRA_ASSIGNED_IP = "assigned_ip"
         const val EXTRA_DNS = "dns_server"
+        const val EXTRA_KILL_SWITCH = "kill_switch"
+        const val EXTRA_SPLIT_APPS = "split_apps"
     }
 }

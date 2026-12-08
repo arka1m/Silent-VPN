@@ -1,4 +1,4 @@
-import type { LocalDaemonStatus, TransportMode } from '../types/vpn';
+import type { DnsProtectionMode, LocalDaemonStatus, TransportMode } from '../types/vpn';
 
 export const LOCAL_DAEMON_URL: string =
   import.meta.env.VITE_LOCAL_DAEMON_URL || 'http://127.0.0.1:41990';
@@ -24,6 +24,7 @@ export async function connectViaLocalDaemon(payload: {
   device_id: number;
   device_public_key: string;
   transport_mode: TransportMode;
+  dns_mode?: DnsProtectionMode;
 }): Promise<LocalDaemonStatus> {
   const res = await fetch(`${LOCAL_DAEMON_URL}/local/connect`, {
     method: 'POST',

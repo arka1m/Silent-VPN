@@ -2,6 +2,7 @@ import base64
 import json
 import secrets
 import uuid
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -112,10 +113,20 @@ def register_device(
     return DevicePublic.model_validate(device)
 
 
+DnsMode = Literal["standard", "malware", "adblock"]
+
+DNS_PROFILES: dict[str, tuple[str, str]] = {
+    "standard": ("", "https://1.1.1.1/dns-query"),
+    "malware": ("1.1.1.2", "https://security.cloudflare-dns.com/dns-query"),
+    "adblock": ("94.140.14.14", "https://dns.adguard-dns.com/dns-query"),
+}
+
+
 def _build_vless_reality_config(
     server: VpnServer,
     device: Device,
     include_wg_relay: bool = False,
+    doh_server: str = "https://1.1.1.1/dns-query",
 ) -> tuple[str, str]:
     host = server.endpoint_host or "<SERVER_ENDPOINT_PENDING>"
     pbk = server.reality_public_key or "<REALITY_PUBLIC_KEY_PENDING>"
@@ -160,7 +171,7 @@ def _build_vless_reality_config(
     xray_client = {
         "log": {"loglevel": "warning"},
         "dns": {
-            "servers": ["https://1.1.1.1/dns-query"],
+            "servers": [doh_server],
             "queryStrategy": "UseIPv4",
         },
         "inbounds": inbounds,
@@ -269,6 +280,7 @@ def _build_shadowsocks_2022_config(server: VpnServer, device: Device) -> tuple[s
 def get_device_wireguard_config(
     device_id: int,
     transport: TransportMode | None = Query(default=None),
+    dns_mode: DnsMode = Query(default="standard"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> WireGuardConfigResponse:
@@ -283,6 +295,20 @@ def get_device_wireguard_config(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assigned server not found.")
 
     active_transport: TransportMode = transport or device.transport_mode  # type: ignore[assignment]
+    effective_tier = effective_plan_tier(current_user)
+    if effective_tier == "free" and active_transport == "wireguard-over-tls443":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Pro subscription required for dual-layer WireGuard-over-TCP443.",
+        )
+    if effective_tier == "free" and dns_mode == "adblock":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Pro subscription required for Threat Shield Ad & Tracker DNS blocker.",
+        )
+
+    wg_override_dns, doh_url = DNS_PROFILES.get(dns_mode, DNS_PROFILES["standard"])
+    effective_dns = wg_override_dns or server.dns_server
     server_pub = server.server_public_key or "<SERVER_PUBLIC_KEY_PENDING_DEPLOYMENT>"
     wg_endpoint = f"{server.endpoint_host}:{server.listen_port}" if server.endpoint_host else None
 
@@ -290,7 +316,7 @@ def get_device_wireguard_config(
         deployment_ready = bool(
             server.status == "online" and server.endpoint_host and server.reality_public_key
         )
-        config_text, share_uri = _build_vless_reality_config(server, device)
+        config_text, share_uri = _build_vless_reality_config(server, device, doh_server=doh_url)
         endpoint = f"{server.endpoint_host}:{server.reality_port}" if server.endpoint_host else None
         notice = (
             "VLESS + REALITY (TCP 443, xtls-rprx-vision, Chrome uTLS) ready for tunnel connection."
@@ -315,12 +341,14 @@ def get_device_wireguard_config(
             and server.server_public_key
             and server.reality_public_key
         )
-        xray_json, share_uri = _build_vless_reality_config(server, device, include_wg_relay=True)
+        xray_json, share_uri = _build_vless_reality_config(
+            server, device, include_wg_relay=True, doh_server=doh_url
+        )
         wg_conf = (
             f"[Interface]\n"
             f"PrivateKey = <INSERT_LOCAL_DEVICE_PRIVATE_KEY>\n"
             f"Address = {device.assigned_ip}\n"
-            f"DNS = {server.dns_server}\n"
+            f"DNS = {effective_dns}\n"
             f"MTU = 1280\n\n"
             f"[Peer]\n"
             f"PublicKey = {server_pub}\n"
@@ -346,7 +374,7 @@ def get_device_wireguard_config(
             f"# Client private key stays strictly on your device (never stored on server)\n"
             f"PrivateKey = <INSERT_LOCAL_DEVICE_PRIVATE_KEY>\n"
             f"Address = {device.assigned_ip}\n"
-            f"DNS = {server.dns_server}\n\n"
+            f"DNS = {effective_dns}\n\n"
             f"[Peer]\n"
             f"PublicKey = {server_pub}\n"
             f"Endpoint = {wg_endpoint or '<SERVER_ENDPOINT_PENDING_DEPLOYMENT>'}\n"
@@ -367,7 +395,7 @@ def get_device_wireguard_config(
         endpoint=endpoint,
         server_public_key=server.server_public_key,
         assigned_address=device.assigned_ip,
-        dns=server.dns_server,
+        dns=effective_dns,
         allowed_ips="0.0.0.0/0",
         config_text=config_text,
         share_uri=share_uri or None,

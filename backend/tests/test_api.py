@@ -294,6 +294,18 @@ def test_device_key_validation_ipam_and_node_heartbeat():
     assert cfg_wg["endpoint"] == "203.0.113.10:51820"
     assert srv_pub in cfg_wg["config_text"]
 
+    assert client.get(
+        f"/api/v1/devices/{device['id']}/config?transport=wireguard-over-tls443", headers=headers
+    ).status_code == 403
+
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.email == "vpn@example.com").first()
+        u.plan_tier = "premium"
+        db.commit()
+    finally:
+        db.close()
+
     cfg_dual = client.get(f"/api/v1/devices/{device['id']}/config?transport=wireguard-over-tls443", headers=headers).json()
     assert cfg_dual["deployment_ready"] is True
     assert "127.0.0.1:51820" in cfg_dual["config_text"]
@@ -778,3 +790,54 @@ def test_private_billing_admin_activation_and_webhook(monkeypatch):
         assert ledger.json()["totals_by_currency_cents"]["USD"] == 1298
     finally:
         get_settings.cache_clear()
+
+
+def test_threat_shield_dns_modes_and_pro_gating():
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "DNS Tester",
+            "email": "dnstester@example.com",
+            "password": "SuperStrong!Password2026",
+        },
+    ).json()
+    headers = {"Authorization": f"Bearer {reg['access_token']}"}
+    dev = client.post(
+        "/api/v1/devices",
+        headers=headers,
+        json={
+            "device_name": "Pixel Test",
+            "platform": "android",
+            "transport_mode": "vless-reality",
+            "server_id": "sg-sin-01",
+            "public_key": gen_wg_public_key(),
+        },
+    ).json()
+
+    # Free user gets Malware Shield (1.1.1.2) but is blocked from Pro AdBlock Shield & WG-over-TLS443
+    mal = client.get(f"/api/v1/devices/{dev['id']}/config?dns_mode=malware", headers=headers)
+    assert mal.status_code == 200
+    assert mal.json()["dns"] == "1.1.1.2"
+    assert "security.cloudflare-dns.com" in mal.json()["config_text"]
+
+    ad_free = client.get(f"/api/v1/devices/{dev['id']}/config?dns_mode=adblock", headers=headers)
+    assert ad_free.status_code == 403
+
+    wg_pro = client.get(
+        f"/api/v1/devices/{dev['id']}/config?transport=wireguard-over-tls443", headers=headers
+    )
+    assert wg_pro.status_code == 403
+
+    # Upgrading user to Pro unlocks Ad & Tracker DNS Shield (94.140.14.14) automatically
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.email == "dnstester@example.com").first()
+        u.plan_tier = "premium"
+        db.commit()
+    finally:
+        db.close()
+
+    ad_pro = client.get(f"/api/v1/devices/{dev['id']}/config?dns_mode=adblock", headers=headers)
+    assert ad_pro.status_code == 200
+    assert ad_pro.json()["dns"] == "94.140.14.14"
+    assert "dns.adguard-dns.com" in ad_pro.json()["config_text"]

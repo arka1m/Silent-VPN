@@ -41,10 +41,22 @@ import {
 import type {
   BackendHealthState,
   DeviceRecord,
+  DnsProtectionMode,
   LocalDaemonStatus,
   ServerLocation,
   TransportMode,
 } from '../types/vpn';
+
+function getSavedDnsMode(hasProAccess: boolean): DnsProtectionMode {
+  try {
+    const saved = typeof window !== 'undefined' ? window.localStorage?.getItem?.('silentvpn_dns_mode') : null;
+    if (saved === 'malware') return 'malware';
+    if (saved === 'adblock' && hasProAccess) return 'adblock';
+  } catch {
+    // Ignore storage access errors in headless test environments
+  }
+  return 'standard';
+}
 
 function formatDuration(seconds: number): string {
   const h = Math.floor(seconds / 3600);
@@ -200,6 +212,7 @@ export const DashboardPage: React.FC = () => {
       device_id: created.id,
       device_public_key: created.public_key,
       transport_mode: transportToUse,
+      dns_mode: getSavedDnsMode(hasProAccess),
     });
     setDaemon(updated);
     const refreshedDevices = await fetchMyDevices(token);
@@ -238,6 +251,7 @@ export const DashboardPage: React.FC = () => {
               device_id: matchedDevice.id,
               device_public_key: matchedDevice.public_key,
               transport_mode: transportToUse,
+              dns_mode: getSavedDnsMode(hasProAccess),
             });
             setDaemon(updated);
             setActionNotice(`Connected to ${targetNode.country} (${targetNode.city}).`);

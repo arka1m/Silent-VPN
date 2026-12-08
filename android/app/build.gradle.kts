@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val defaultApiUrl: String =
+    System.getenv("SILENT_API_URL")?.takeIf { it.isNotBlank() } ?: "http://127.0.0.1:8000/api/v1"
+
 android {
     namespace = "com.silentvpn.android"
     compileSdk = 35
@@ -11,8 +14,13 @@ android {
         applicationId = "com.silentvpn.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
+        buildConfigField("String", "DEFAULT_API_URL", "\"$defaultApiUrl\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {

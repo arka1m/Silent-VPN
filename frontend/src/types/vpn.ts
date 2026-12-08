@@ -6,6 +6,8 @@ export type TransportMode =
   | 'wireguard'
   | 'wireguard-over-tls443';
 
+export type DnsProtectionMode = 'standard' | 'malware' | 'adblock';
+
 export interface ServerLocation {
   id: string;
   country: string;

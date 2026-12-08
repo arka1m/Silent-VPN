@@ -81,7 +81,7 @@ describe('SILENT VPN Frontend', () => {
       ['/download', /Download SILENT VPN/i],
       ['/login', /Sign In to SILENT VPN/i],
       ['/forgot-password', /Reset Account Password/i],
-      ['/dashboard/security', /Security & Anti-Leak Controls/i],
+      ['/dashboard/security', /Security.*Anti-Leak Controls/i],
       ['/dashboard/devices', /Connected Devices & Stealth Transport Keys/i],
       ['/dashboard/subscription', /Subscription & Plan Management/i],
       ['/contact', /Support & Engineering Inquiries/i],
