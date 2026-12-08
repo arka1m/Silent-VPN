@@ -139,3 +139,18 @@ test('runFullDiagnostics honestly flags PLANNED/offline VPN server as server_una
     authSrv.close();
   }
 });
+
+test('runFullDiagnostics explains loopback self-test limitation when an app probe fails on local-dev-01', async () => {
+  const closedPort = 65431;
+  const report = await runFullDiagnostics({
+    apiBaseUrl: 'http://127.0.0.1:65432/api/v1',
+    accessToken: '',
+    engineStatus: { tunnel_state: 'connected', tun_active: false, mtu: 1280, ipv6_mode: 'block_leak' },
+    serverEndpointHost: '127.0.0.1',
+    serverPort: closedPort,
+    serverStatus: 'online',
+    serverId: 'local-dev-01',
+  });
+  // Because no local proxy is listening on 10809, app probes report blocked_or_unreachable and loopback notice triggers cleanly
+  assert.ok(report.issues.some((i) => i.code === 'local_self_test_exit'));
+});

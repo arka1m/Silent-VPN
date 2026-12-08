@@ -864,6 +864,15 @@ async function runFullDiagnostics({
       detail: controlPlaneCheck.detail,
     });
   }
+  const isLoopbackNode = /^(127\.0\.0\.1|localhost|::1)$/i.test(String(serverEndpointHost || '').trim());
+  if (isLoopbackNode && applications.some((a) => a.status !== 'ok')) {
+    issues.push({
+      code: 'local_self_test_exit',
+      severity: 'warning',
+      title: 'Localhost Self-Test Node Uses Current Wi-Fi Egress',
+      detail: `Node ${serverId || 'local-dev-01'} exits on this same PC (${serverEndpointHost}). Apps blocked or reset by your campus firewall (such as ${applications.filter((a) => a.status !== 'ok').map((a) => a.name).join(', ')}) cannot reach external services without a remote authorized VPN server or network administrator permission.`,
+    });
+  }
   if (vpnEndpointCheck.status === 'policy_blocked') {
     issues.push({
       code: 'policy_blocked',
