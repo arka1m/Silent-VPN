@@ -11,6 +11,7 @@
     "build:ui": "vite build",
     "start": "npm run build:ui && electron .",
     "pack:win": "npm run build:ui && electron-builder --win nsis --x64",
+    "pack:win:store": "npm run build:ui && electron-builder --win appx --x64",
     "pack:mac": "npm run build:ui && electron-builder --mac dmg",
     "pack:linux": "npm run build:ui && electron-builder --linux AppImage"
   },
@@ -63,6 +64,11 @@
       "createStartMenuShortcut": true,
       "shortcutName": "SILENT VPN",
       "uninstallDisplayName": "SILENT VPN"
+    },
+    "appx": {
+      "applicationId": "SilentVPN.Desktop",
+      "displayName": "SILENT VPN",
+      "publisherDisplayName": "SILENT VPN"
     },
     "mac": {
       "icon": "build/icon.png",

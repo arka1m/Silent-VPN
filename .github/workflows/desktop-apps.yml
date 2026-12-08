@@ -14,6 +14,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-win-linux:
@@ -42,12 +44,32 @@ jobs:
         working-directory: desktop-app
         run: npm install
 
-      - name: Build native installer (${{ matrix.script }})
+      - name: Build & sign native installer (${{ matrix.script }})
         working-directory: desktop-app
+        shell: bash
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.WIN_CSC_LINK != '' && 'true' || 'false' }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_PUBLISHER_NAME: ${{ vars.AZURE_PUBLISHER_NAME }}
+          AZURE_CERT_PROFILE: ${{ vars.AZURE_CERT_PROFILE }}
+          AZURE_CODE_SIGNING_ACCOUNT: ${{ vars.AZURE_CODE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1' }}
-        run: npm run ${{ matrix.script }}
+        run: |
+          if [ "${{ matrix.os }}" = "windows-latest" ] && [ -n "$AZURE_TENANT_ID" ] && [ -n "$AZURE_CODE_SIGNING_ACCOUNT" ]; then
+            npm run build:ui
+            npx electron-builder --win nsis --x64 \
+              "-c.win.azureSignOptions.publisherName=$AZURE_PUBLISHER_NAME" \
+              "-c.win.azureSignOptions.certificateProfileName=$AZURE_CERT_PROFILE" \
+              "-c.win.azureSignOptions.codeSigningAccountName=$AZURE_CODE_SIGNING_ACCOUNT" \
+              "-c.win.azureSignOptions.endpoint=$AZURE_SIGNING_ENDPOINT"
+          else
+            npm run "${{ matrix.script }}"
+          fi
 
       - name: Verify built artifact
         shell: bash
@@ -70,7 +92,16 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Publish Windows & Linux to rolling Desktop Release
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: sha256sum Silent-VPN-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-assets/Silent-VPN-*
+
+      - name: Publish Windows, Linux & SHA256SUMS to Desktop Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: desktop-latest
@@ -78,6 +109,7 @@ jobs:
           files: |
             release-assets/Silent-VPN-Windows.exe
             release-assets/Silent-VPN-Linux.AppImage
+            release-assets/SHA256SUMS.txt
 
   build-and-publish-mac:
     needs: publish-win-linux
@@ -98,9 +130,16 @@ jobs:
       - name: Build native macOS DMG
         working-directory: desktop-app
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MAC_CSC_LINK != '' && 'true' || 'false' }}
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1' }}
         run: npm run pack:mac
+
+      - name: Attest macOS build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: desktop-app/release/Silent-VPN-macOS.dmg
 
       - name: Publish macOS DMG to rolling Desktop Release
         uses: softprops/action-gh-release@v2

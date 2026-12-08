@@ -229,6 +229,46 @@ export const DownloadPage: React.FC = () => {
         })}
       </div>
 
+      {/* Integrity & First-Launch Verification Notice */}
+      <div className="mt-6 rounded-2xl border border-amber-500/25 bg-[#08120e] p-5 text-xs text-zinc-300">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="font-semibold text-white">
+            Download Verification &amp; First-Launch Guide
+          </div>
+          <a
+            href="https://github.com/arka1m/Silent-VPN/releases/download/desktop-latest/SHA256SUMS.txt"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-[#040706] px-3 py-1.5 font-mono text-[11px] font-semibold text-[#00ff88] hover:border-[#00ff88]"
+          >
+            Verify SHA256SUMS.txt →
+          </a>
+        </div>
+        <div className="mt-2.5 grid gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-emerald-500/15 bg-[#040706] p-3">
+            <div className="font-semibold text-amber-300">Windows SmartScreen</div>
+            <p className="mt-1 text-zinc-400">
+              Until an EV/Trusted Signing cert or Microsoft Store MSIX is attached in CI, Windows shows
+              &ldquo;Unknown publisher&rdquo;. Verify SHA-256, click <strong>More info</strong> →{' '}
+              <strong>Run anyway</strong>, and install cleanly (supports Control Panel uninstall).
+            </p>
+          </div>
+          <div className="rounded-xl border border-emerald-500/15 bg-[#040706] p-3">
+            <div className="font-semibold text-emerald-300">macOS Gatekeeper</div>
+            <p className="mt-1 text-zinc-400">
+              Drag <strong>SILENT VPN</strong> to Applications, then Control-click → <strong>Open</strong> (or
+              enable under System Settings → Privacy &amp; Security).
+            </p>
+          </div>
+          <div className="rounded-xl border border-emerald-500/15 bg-[#040706] p-3">
+            <div className="font-semibold text-cyan-300">Linux AppImage</div>
+            <p className="mt-1 font-mono text-[11px] text-zinc-400">
+              chmod +x Silent-VPN-Linux.AppImage &amp;&amp; ./Silent-VPN-Linux.AppImage
+            </p>
+          </div>
+        </div>
+      </div>
+
       {/* Zero-Config Flow + Tier Breakdown */}
       <div className="mt-12 grid gap-6 lg:grid-cols-12">
         <div className="rounded-2xl border border-emerald-500/20 bg-[#08120e] p-6 lg:col-span-7">
