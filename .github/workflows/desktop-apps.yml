@@ -6,7 +6,7 @@ on:
     paths:
       - "desktop-app/**"
       - "backend/**"
-      - "frontend/src/**"
+      - "frontend/**"
       - "scripts/**"
       - "tests/**"
       - ".github/workflows/desktop-apps.yml"
@@ -24,54 +24,73 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Python & run backend + security tests
+      - name: Verify no secrets, private keys, or database files are tracked
+        run: |
+          if git ls-files | grep -E '(\.(db|sqlite|sqlite3|key|pem|crt|pfx)$|^\.env$|^backend/\.env$)'; then
+            echo "ERROR: Sensitive file is tracked in Git!"
+            exit 1
+          fi
+
+      - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: |
-          python -m pip install -r backend/requirements.txt -r desktop/requirements.txt pytest httpx
-          PYTHONPATH=backend pytest -v backend/tests/test_api.py tests/test_security_and_agent.py
 
-      - name: Setup Node.js & run frontend + desktop checks
+      - name: Install Python dependencies
+        run: python -m pip install -r backend/requirements.txt -r desktop/requirements.txt pytest httpx
+
+      - name: Run Backend API & Security Pytest Suites
+        run: PYTHONPATH=backend pytest -v backend/tests/test_api.py tests/test_security_and_agent.py
+
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: |
-          npm --prefix frontend ci
-          npm --prefix frontend run build
-          npm --prefix frontend test
-          npm --prefix desktop-app install
-          npx --prefix desktop-app tsc --noEmit
-          npm --prefix desktop-app run build:ui
-          npm --prefix desktop-app test
 
-  build-win-linux:
+      - name: Install, Build & Test Frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          VITE_BASE_PATH=/Silent-VPN/ npm run build
+          npm test
+
+      - name: Install Desktop Dependencies
+        working-directory: desktop-app
+        run: npm install
+
+      - name: Syntax-Check Electron Main, Engine & Diagnostics
+        working-directory: desktop-app
+        run: |
+          node --check electron/main.cjs
+          node --check electron/engine.cjs
+          node --check electron/diagnostics.cjs
+          node --check electron/preload.cjs
+
+      - name: Typecheck, Build & Test Desktop App
+        working-directory: desktop-app
+        run: |
+          npm run typecheck
+          npm run build:ui
+          npm test
+
+  build-windows:
     needs: quality-and-security
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            script: pack:win
-          - os: ubuntu-latest
-            script: pack:linux
-
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Install desktop app dependencies
+      - name: Install Desktop Dependencies
         working-directory: desktop-app
         run: npm install
 
-      - name: Build Windows NSIS + MSI & sign via Microsoft Artifact Signing / OV-EV Certificate
-        if: matrix.os == 'windows-latest'
+      - name: Build Windows NSIS + MSI & Sign (if configured)
         working-directory: desktop-app
         shell: pwsh
         env:
@@ -88,6 +107,7 @@ jobs:
           REQUIRE_SIGNING: ${{ vars.REQUIRE_SIGNING }}
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1' }}
         run: |
+          npm run typecheck
           npm run build:ui
           if ($env:AZURE_TENANT_ID -and $env:AZURE_CODE_SIGNING_ACCOUNT -and $env:AZURE_CERT_PROFILE -and $env:AZURE_SIGNING_ENDPOINT) {
             npx electron-builder --win nsis msi --x64 `
@@ -97,11 +117,20 @@ jobs:
               "-c.win.azureSignOptions.endpoint=$env:AZURE_SIGNING_ENDPOINT"
           } else {
             if ($env:REQUIRE_SIGNING -eq 'true' -and [string]::IsNullOrWhiteSpace($env:WIN_CSC_LINK)) {
-              throw "RELEASE BLOCKED: REQUIRE_SIGNING=true, but neither Azure Artifact Signing nor WIN_CSC_LINK is configured."
+              throw "RELEASE BLOCKED: REQUIRE_SIGNING=true, but neither Microsoft Artifact Signing nor WIN_CSC_LINK is configured."
             }
             npx electron-builder --win nsis msi --x64
           }
 
+      - name: Verify Windows Installers & Signature Policy
+        working-directory: desktop-app
+        shell: pwsh
+        env:
+          AZURE_PUBLISHER_NAME: ${{ vars.AZURE_PUBLISHER_NAME }}
+          AZURE_CODE_SIGNING_ACCOUNT: ${{ vars.AZURE_CODE_SIGNING_ACCOUNT }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          REQUIRE_SIGNING: ${{ vars.REQUIRE_SIGNING }}
+        run: |
           $requireSig = ($env:REQUIRE_SIGNING -eq 'true') -or (-not [string]::IsNullOrWhiteSpace($env:WIN_CSC_LINK)) -or (-not [string]::IsNullOrWhiteSpace($env:AZURE_CODE_SIGNING_ACCOUNT))
           if ($requireSig) {
             & "..\scripts\verify_win_signature.ps1" `
@@ -109,77 +138,71 @@ jobs:
               -ExpectedPublisher "$env:AZURE_PUBLISHER_NAME" `
               -RequireSignature
           } else {
+            Write-Warning "Signing credentials not configured; running unsigned artifact & hash verification."
             & "..\scripts\verify_win_signature.ps1" `
               -TargetPaths @("release\Silent-VPN-Windows.exe", "release\Silent-VPN-Windows.msi")
           }
 
-      - name: Build Linux AppImage
-        if: matrix.os == 'ubuntu-latest'
-        working-directory: desktop-app
-        shell: bash
-        env:
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1' }}
-        run: npm run pack:linux
-
-      - name: Upload installer artifact(s)
+      - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.os }}
+          name: desktop-windows
           path: |
             desktop-app/release/Silent-VPN-Windows.exe
             desktop-app/release/Silent-VPN-Windows.msi
-            desktop-app/release/Silent-VPN-Linux.AppImage
           retention-days: 30
 
-  publish-win-linux:
-    needs: build-win-linux
+  build-linux:
+    needs: quality-and-security
     runs-on: ubuntu-latest
     steps:
-      - name: Download Windows & Linux installers
-        uses: actions/download-artifact@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
-          path: release-assets
-          merge-multiple: true
+          node-version: "22"
 
-      - name: Generate SHA256SUMS.txt
-        working-directory: release-assets
-        run: sha256sum Silent-VPN-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Install Desktop Dependencies
+        working-directory: desktop-app
+        run: npm install
 
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+      - name: Build Linux AppImage
+        working-directory: desktop-app
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1' }}
+        run: |
+          npm run typecheck
+          npm run pack:linux
+          test -s release/Silent-VPN-Linux.AppImage
+          ls -lh release/Silent-VPN-Linux.AppImage
+
+      - name: Upload Linux Artifact
+        uses: actions/upload-artifact@v4
         with:
-          subject-path: release-assets/Silent-VPN-*
+          name: desktop-linux
+          path: desktop-app/release/Silent-VPN-Linux.AppImage
+          retention-days: 30
 
-      - name: Publish Windows (EXE + MSI), Linux & SHA256SUMS to Desktop Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: desktop-latest
-          name: SILENT VPN Desktop Apps (Windows, macOS, Linux)
-          files: |
-            release-assets/Silent-VPN-Windows.exe
-            release-assets/Silent-VPN-Windows.msi
-            release-assets/Silent-VPN-Linux.AppImage
-            release-assets/SHA256SUMS.txt
-
-  build-and-publish-mac:
-    needs: publish-win-linux
+  build-macos:
+    needs: quality-and-security
     runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Install desktop app dependencies
+      - name: Install Desktop Dependencies
         working-directory: desktop-app
         run: npm install
 
-      - name: Build native macOS DMG
+      - name: Build macOS DMG
         working-directory: desktop-app
-        shell: bash
         env:
           MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
@@ -192,16 +215,51 @@ jobs:
           else
             export CSC_IDENTITY_AUTO_DISCOVERY=false
           fi
+          npm run typecheck
           npm run pack:mac
+          test -s release/Silent-VPN-macOS.dmg
+          ls -lh release/Silent-VPN-macOS.dmg
 
-      - name: Attest macOS build provenance
+      - name: Upload macOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          path: desktop-app/release/Silent-VPN-macOS.dmg
+          retention-days: 30
+
+  publish-release:
+    needs: [quality-and-security, build-windows, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download All Verified Desktop Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify All Expected Artifacts & Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          test -s Silent-VPN-Windows.exe
+          test -s Silent-VPN-Windows.msi
+          test -s Silent-VPN-Linux.AppImage
+          test -s Silent-VPN-macOS.dmg
+          sha256sum Silent-VPN-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest Build Provenance
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: desktop-app/release/Silent-VPN-macOS.dmg
+          subject-path: release-assets/Silent-VPN-*
 
-      - name: Publish macOS DMG to rolling Desktop Release
+      - name: Publish Verified Desktop Releases (Windows EXE/MSI, Linux AppImage, macOS DMG)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: desktop-latest
           name: SILENT VPN Desktop Apps (Windows, macOS, Linux)
-          files: desktop-app/release/Silent-VPN-macOS.dmg
+          files: |
+            release-assets/Silent-VPN-Windows.exe
+            release-assets/Silent-VPN-Windows.msi
+            release-assets/Silent-VPN-Linux.AppImage
+            release-assets/Silent-VPN-macOS.dmg
+            release-assets/SHA256SUMS.txt

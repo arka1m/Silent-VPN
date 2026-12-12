@@ -234,4 +234,7 @@ def test_desktop_packaging_uses_least_privilege_and_release_signing_pipeline():
     assert "SHA256SUMS.txt" in wf_text
     assert "RequireSignature" in wf_text
     assert "AZURE_CODE_SIGNING_ACCOUNT" in wf_text
+    assert "npx --prefix" not in wf_text
+    assert "npm run typecheck" in wf_text
+    assert "build-windows" in wf_text and "build-linux" in wf_text and "build-macos" in wf_text
 
