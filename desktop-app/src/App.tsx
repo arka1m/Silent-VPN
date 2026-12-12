@@ -60,6 +60,12 @@ interface DesktopEngineStatus {
   socks_proxy: string | null;
   http_proxy: string | null;
   system_proxy_enabled: boolean;
+  wireguard_active?: boolean;
+  kill_switch_enabled?: boolean;
+  kill_switch_engaged?: boolean;
+  auto_reconnect?: boolean;
+  reconnecting?: boolean;
+  reconnect_attempt?: number;
   mtu?: number;
   ipv6_mode?: 'block_leak' | 'dual';
   installed_binaries: {
@@ -154,6 +160,8 @@ interface SilentDesktopBridge {
     tunnelMode: 'tun' | 'proxy';
     mtu?: number;
     ipv6Mode?: 'block_leak' | 'dual';
+    killSwitch?: boolean;
+    autoReconnect?: boolean;
   }) => Promise<DesktopEngineStatus>;
   disconnect: () => Promise<DesktopEngineStatus>;
   publicIp: () => Promise<{ public_ip: string; via_tunnel: boolean }>;
@@ -330,6 +338,8 @@ export default function App() {
   const [routeSystemProxy, setRouteSystemProxy] = useState(true);
   const [mtuSetting, setMtuSetting] = useState<number>(1280);
   const [ipv6Mode, setIpv6Mode] = useState<'block_leak' | 'dual'>('block_leak');
+  const [killSwitchEnabled, setKillSwitchEnabled] = useState(false);
+  const [autoReconnectEnabled, setAutoReconnectEnabled] = useState(true);
   const [connecting, setConnecting] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
@@ -811,6 +821,8 @@ export default function App() {
           tunnelMode: activeMode,
           mtu: mtuSetting,
           ipv6Mode,
+          killSwitch: killSwitchEnabled,
+          autoReconnect: autoReconnectEnabled,
         });
       } catch (connErr) {
         if (connErr instanceof Error && /expired|invalid.*access token|401/i.test(connErr.message)) {
@@ -829,6 +841,8 @@ export default function App() {
             tunnelMode: activeMode,
             mtu: mtuSetting,
             ipv6Mode,
+            killSwitch: killSwitchEnabled,
+            autoReconnect: autoReconnectEnabled,
           });
         } else {
           throw connErr;
@@ -1310,15 +1324,23 @@ export default function App() {
                     <div className="rounded-lg bg-[#040706]/80 px-2.5 py-1.5">
                       <span className="block text-zinc-500">Adapter / Route</span>
                       <span className="font-mono font-semibold text-emerald-300">
-                        {engine?.tun_active
-                          ? engine?.tun_interface_connected
-                            ? 'Wi-Fi TUN: SilentVPN'
-                            : 'TUN Starting...'
-                          : engine?.system_proxy_enabled
-                            ? 'Proxy 127.0.0.1:10809'
-                            : 'Manual SOCKS5'}
+                        {engine?.wireguard_active
+                          ? 'WireGuard Kernel'
+                          : engine?.tun_active
+                            ? engine?.tun_interface_connected
+                              ? 'Wi-Fi TUN: SilentVPN'
+                              : 'TUN Starting...'
+                            : engine?.system_proxy_enabled
+                              ? 'Proxy 127.0.0.1:10809'
+                              : 'Manual SOCKS5'}
+                        {engine?.kill_switch_engaged ? ' • KS' : ''}
                       </span>
                     </div>
+                    {engine?.reconnecting && (
+                      <div className="col-span-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[10px] text-amber-200">
+                        Reconnecting encrypted tunnel (attempt {engine.reconnect_attempt || 1}/3)...
+                      </div>
+                    )}
                     {engine?.active_server_id === 'local-dev-01' && (
                       <div className="col-span-2 rounded-lg border border-cyan-500/25 bg-cyan-500/10 px-2.5 py-1.5 text-[10px] text-cyan-200">
                         <strong>Self-Test Loopback (127.0.0.1):</strong> Traffic still exits via your current Wi-Fi. Apps/games restricted by your campus network require a remote authorized VPS exit node (open <strong>Diag</strong> tab to inspect).
@@ -1832,6 +1854,28 @@ export default function App() {
                           <option value="dual">Dual-Stack Pass</option>
                         </select>
                       </div>
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5 pt-1 text-[11px] text-zinc-300">
+                      <label className="flex cursor-pointer items-center justify-between rounded-lg border border-emerald-950/60 bg-[#070d0b] px-2.5 py-1.5">
+                        <span>Kill Switch (Block leaks if TUN drops)</span>
+                        <input
+                          type="checkbox"
+                          checked={killSwitchEnabled}
+                          disabled={isConnected}
+                          onChange={(e) => setKillSwitchEnabled(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-emerald-500"
+                        />
+                      </label>
+                      <label className="flex cursor-pointer items-center justify-between rounded-lg border border-emerald-950/60 bg-[#070d0b] px-2.5 py-1.5">
+                        <span>Auto-Reconnect on Drop / Wi-Fi Switch</span>
+                        <input
+                          type="checkbox"
+                          checked={autoReconnectEnabled}
+                          disabled={isConnected}
+                          onChange={(e) => setAutoReconnectEnabled(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-emerald-500"
+                        />
+                      </label>
                     </div>
                   </div>
                   <div className="rounded-xl border border-emerald-950/70 bg-[#040706] p-3 space-y-1.5">

@@ -217,6 +217,11 @@ app.whenReady().then(() => {
         'SILENT VPN Tunnel Interrupted',
         st.last_error || 'VPN tunnel exited unexpectedly and network routes were safely restored.'
       );
+    } else if (reason === 'reconnected') {
+      showOsNotification(
+        'SILENT VPN Reconnected',
+        `Encrypted tunnel restored cleanly via ${st.active_server_id || 'VPN node'}.`
+      );
     }
   });
 

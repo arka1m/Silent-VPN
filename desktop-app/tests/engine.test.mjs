@@ -7,7 +7,14 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { SilentDesktopEngine } = require('../electron/engine.cjs');
+const {
+  SilentDesktopEngine,
+  computePublicBlockCidrsExcluding,
+  buildKillSwitchRuleArgs,
+  isSafeZipEntry,
+  validateWireGuardConfig,
+  KILL_SWITCH_GROUP,
+} = require('../electron/engine.cjs');
 
 test('log sanitization redacts JWT bearer tokens and credentials', () => {
   const engine = new SilentDesktopEngine();
@@ -98,4 +105,66 @@ test('disconnect clears active tunnel metadata cleanly', () => {
   assert.equal(st.socks_proxy, null);
   assert.equal(st.http_proxy, null);
   assert.equal(st.uptime_seconds, 0);
+});
+
+test('isSafeZipEntry prevents directory traversal and absolute archive paths', () => {
+  assert.equal(isSafeZipEntry('xray.exe'), true);
+  assert.equal(isSafeZipEntry('bin/sing-box.exe'), true);
+  assert.equal(isSafeZipEntry('../evil.exe'), false);
+  assert.equal(isSafeZipEntry('foo/../../evil.exe'), false);
+  assert.equal(isSafeZipEntry('/etc/passwd'), false);
+  assert.equal(isSafeZipEntry('C:\\Windows\\System32\\cmd.exe'), false);
+});
+
+test('Kill Switch public CIDR calculation exempts LAN, loopback, TUN subnet, and active VPN server IP', () => {
+  const argsList = buildKillSwitchRuleArgs({ serverEndpointHost: '203.0.113.55' });
+  assert.equal(argsList.length, 2);
+  const v4Rule = argsList[0].join(' ');
+  const v6Rule = argsList[1].join(' ');
+  assert.ok(v4Rule.includes(`group=${KILL_SWITCH_GROUP}`));
+  assert.ok(v6Rule.includes('remoteip=2000::/3'));
+
+  const remoteArg = argsList[0].find((a) => a.startsWith('remoteip=')).slice('remoteip='.length);
+  const cidrs = remoteArg.split(',');
+  assert.ok(cidrs.length > 0);
+  // 203.0.113.55 must NOT fall inside any blocked CIDR; 1.1.1.1 MUST fall inside
+  const ipToInt = (ip) => ip.split('.').reduce((acc, o) => ((acc << 8) >>> 0) + Number(o), 0) >>> 0;
+  const inCidr = (ip, cidr) => {
+    const [base, bits] = cidr.split('/');
+    const p = Number(bits);
+    const mask = p === 0 ? 0 : (~0 << (32 - p)) >>> 0;
+    return (ipToInt(ip) & mask) === (ipToInt(base) & mask);
+  };
+  assert.equal(cidrs.some((c) => inCidr('203.0.113.55', c)), false, 'VPN server IP must stay exempt');
+  assert.equal(cidrs.some((c) => inCidr('127.0.0.1', c)), false, 'Loopback must stay exempt');
+  assert.equal(cidrs.some((c) => inCidr('192.168.1.10', c)), false, 'LAN must stay exempt');
+  assert.equal(cidrs.some((c) => inCidr('172.19.0.1', c)), false, 'SilentVPN TUN subnet must stay exempt');
+  assert.equal(cidrs.some((c) => inCidr('1.1.1.1', c)), true, 'Public internet must be blocked outside tunnel');
+});
+
+test('validateWireGuardConfig accepts valid config and rejects uninjected private key', () => {
+  const good = '[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.66.0.2/32\n\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = 203.0.113.10:51820\nAllowedIPs = 0.0.0.0/0\n';
+  const parsed = validateWireGuardConfig(good);
+  assert.equal(parsed.endpointHost, '203.0.113.10');
+  assert.equal(parsed.endpointPort, 51820);
+
+  const missingKey = good.replace('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', '<INSERT_LOCAL_DEVICE_PRIVATE_KEY>');
+  assert.throws(() => validateWireGuardConfig(missingKey), /private key was not injected/i);
+});
+
+test('auto-reconnect schedules retry on unexpected drop and disconnect cancels timer cleanly', () => {
+  const engine = new SilentDesktopEngine();
+  engine.autoReconnectEnabled = true;
+  engine._lastConnectOpts = { apiBaseUrl: 'http://127.0.0.1:8000/api/v1' };
+  engine.state = 'connected';
+
+  engine._handleUnexpectedDrop('unexpected-disconnect');
+  assert.equal(engine.reconnecting, true);
+  assert.equal(engine.reconnectAttempt, 1);
+  assert.ok(engine._reconnectTimer !== null);
+
+  const st = engine.disconnect();
+  assert.equal(st.reconnecting, false);
+  assert.equal(st.reconnect_attempt, 0);
+  assert.equal(engine._reconnectTimer, null);
 });

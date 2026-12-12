@@ -211,3 +211,27 @@ def test_local_vpn_daemon_allows_github_pages_cors_and_private_network():
     assert preflight.status_code == 200
     assert preflight.headers.get("access-control-allow-origin") in ("*", "https://arka1m.github.io")
     assert preflight.headers.get("access-control-allow-private-network") == "true"
+
+
+def test_desktop_packaging_uses_least_privilege_and_release_signing_pipeline():
+    import json
+
+    pkg = json.loads((ROOT_DIR / "desktop-app" / "package.json").read_text(encoding="utf-8"))
+    win_cfg = pkg["build"]["win"]
+    assert win_cfg["requestedExecutionLevel"] == "asInvoker"
+    assert win_cfg["signtoolOptions"]["signingHashAlgorithms"] == ["sha256"]
+    assert win_cfg["signtoolOptions"]["rfc3161TimeStampServer"].startswith("http")
+    targets = {t["target"] for t in win_cfg["target"]}
+    assert {"nsis", "msi"}.issubset(targets)
+    assert (ROOT_DIR / "desktop-app" / "build" / "icon.ico").is_file()
+    assert (ROOT_DIR / "desktop-app" / "build" / "installer.nsh").is_file()
+    assert (ROOT_DIR / "scripts" / "sign_windows.ps1").is_file()
+    assert (ROOT_DIR / "scripts" / "verify_win_signature.ps1").is_file()
+    assert (ROOT_DIR / "scripts" / "test_win_installer_lifecycle.ps1").is_file()
+
+    wf_text = (ROOT_DIR / ".github" / "workflows" / "desktop-apps.yml").read_text(encoding="utf-8")
+    assert "verify_win_signature.ps1" in wf_text
+    assert "SHA256SUMS.txt" in wf_text
+    assert "RequireSignature" in wf_text
+    assert "AZURE_CODE_SIGNING_ACCOUNT" in wf_text
+

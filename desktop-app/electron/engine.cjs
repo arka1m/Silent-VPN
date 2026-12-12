@@ -14,8 +14,167 @@ const KEYS_DIR = path.join(HOME_DIR, 'keys');
 const BIN_DIR = path.join(HOME_DIR, 'bin');
 const CONF_DIR = path.join(HOME_DIR, 'configs');
 const LOGS_DIR = path.join(HOME_DIR, 'logs');
+const KILL_SWITCH_GROUP = 'SILENT VPN Kill Switch';
+const WG_TUNNEL_NAME = 'SilentVPNWG';
 for (const dir of [HOME_DIR, KEYS_DIR, BIN_DIR, CONF_DIR, LOGS_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
+}
+
+function isSafeZipEntry(entryName) {
+  if (!entryName || typeof entryName !== 'string') return false;
+  const normalized = entryName.replace(/\\/g, '/');
+  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return false;
+  return !normalized.split('/').some((seg) => seg === '..');
+}
+
+function parseIpv4ToUint(ip) {
+  const m = String(ip || '').trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return null;
+  const octets = m.slice(1).map(Number);
+  if (octets.some((n) => n < 0 || n > 255)) return null;
+  return (((octets[0] << 24) >>> 0) + (octets[1] << 16) + (octets[2] << 8) + octets[3]) >>> 0;
+}
+
+function uintToIpv4(num) {
+  return [(num >>> 24) & 255, (num >>> 16) & 255, (num >>> 8) & 255, num & 255].join('.');
+}
+
+function cidrToRange(cidr) {
+  const [ipStr, prefixStr] = String(cidr).split('/');
+  const base = parseIpv4ToUint(ipStr);
+  if (base === null) return null;
+  const prefix = prefixStr === undefined ? 32 : Number(prefixStr);
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return null;
+  const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
+  const start = (base & mask) >>> 0;
+  const size = prefix === 0 ? 4294967296 : Math.pow(2, 32 - prefix);
+  return [start, start + size - 1];
+}
+
+function rangeToCidrs(start, end) {
+  const out = [];
+  let cur = start;
+  while (cur <= end) {
+    let maxSize = 1;
+    while (maxSize <= 2147483648 && (cur % (maxSize * 2)) === 0 && (cur + maxSize * 2 - 1) <= end) {
+      maxSize *= 2;
+    }
+    const prefix = 32 - Math.round(Math.log2(maxSize));
+    out.push(`${uintToIpv4(cur >>> 0)}/${prefix}`);
+    cur += maxSize;
+  }
+  return out;
+}
+
+function computePublicBlockCidrsExcluding(extraExemptCidrs = []) {
+  const defaults = [
+    '0.0.0.0/8',
+    '10.0.0.0/8',
+    '127.0.0.0/8',
+    '169.254.0.0/16',
+    '172.16.0.0/12',
+    '172.19.0.0/30',
+    '192.168.0.0/16',
+    '224.0.0.0/4',
+  ];
+  const merged = [...defaults, ...extraExemptCidrs]
+    .map(cidrToRange)
+    .filter(Boolean)
+    .sort((a, b) => a[0] - b[0]);
+
+  const disallowed = [];
+  for (const r of merged) {
+    if (disallowed.length === 0 || r[0] > disallowed[disallowed.length - 1][1] + 1) {
+      disallowed.push([r[0], r[1]]);
+    } else {
+      disallowed[disallowed.length - 1][1] = Math.max(disallowed[disallowed.length - 1][1], r[1]);
+    }
+  }
+
+  const allowedBlocks = [];
+  let cursor = 0;
+  for (const [dStart, dEnd] of disallowed) {
+    if (cursor < dStart) {
+      allowedBlocks.push(...rangeToCidrs(cursor, dStart - 1));
+    }
+    cursor = Math.max(cursor, dEnd + 1);
+  }
+  if (cursor <= 0xffffffff) {
+    allowedBlocks.push(...rangeToCidrs(cursor, 0xffffffff));
+  }
+  return allowedBlocks;
+}
+
+function buildKillSwitchRuleArgs({ serverEndpointHost } = {}) {
+  const extraExempt = [];
+  const ipv4 = parseIpv4ToUint(serverEndpointHost);
+  if (ipv4 !== null) {
+    extraExempt.push(`${uintToIpv4(ipv4)}/32`);
+  }
+  const v4Blocks = computePublicBlockCidrsExcluding(extraExempt);
+  return [
+    [
+      'advfirewall',
+      'firewall',
+      'add',
+      'rule',
+      'name=SILENT VPN Kill Switch IPv4',
+      `group=${KILL_SWITCH_GROUP}`,
+      'dir=out',
+      'action=block',
+      'profile=any',
+      'enable=yes',
+      `remoteip=${v4Blocks.join(',')}`,
+    ],
+    [
+      'advfirewall',
+      'firewall',
+      'add',
+      'rule',
+      'name=SILENT VPN Kill Switch IPv6',
+      `group=${KILL_SWITCH_GROUP}`,
+      'dir=out',
+      'action=block',
+      'profile=any',
+      'enable=yes',
+      'remoteip=2000::/3',
+    ],
+  ];
+}
+
+function validateWireGuardConfig(confText) {
+  const text = String(confText || '');
+  if (!text.includes('[Interface]') || !text.includes('[Peer]')) {
+    throw new Error('Invalid WireGuard configuration: missing [Interface] or [Peer] section.');
+  }
+  if (text.includes('<INSERT_LOCAL_DEVICE_PRIVATE_KEY>')) {
+    throw new Error('Local WireGuard private key was not injected into configuration.');
+  }
+  const privMatch = text.match(/^\s*PrivateKey\s*=\s*(\S+)/m);
+  const pubMatch = text.match(/^\s*PublicKey\s*=\s*(\S+)/m);
+  const epMatch = text.match(/^\s*Endpoint\s*=\s*([^\s:]+):(\d+)/m);
+  if (!privMatch || !pubMatch || !epMatch) {
+    throw new Error('Invalid WireGuard configuration: PrivateKey, PublicKey, or Endpoint missing.');
+  }
+  const port = Number(epMatch[2]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid WireGuard Endpoint port: ${epMatch[2]}`);
+  }
+  return { endpointHost: epMatch[1], endpointPort: port };
+}
+
+function getDefaultNetworkSignature() {
+  const ifaces = os.networkInterfaces();
+  const active = [];
+  for (const [name, entries] of Object.entries(ifaces)) {
+    if (/silentvpn/i.test(name)) continue;
+    for (const entry of entries || []) {
+      if (!entry.internal && entry.family === 'IPv4') {
+        active.push(`${name}=${entry.address}`);
+      }
+    }
+  }
+  return active.sort().join('|');
 }
 
 function keyFileForPub(publicKey) {
@@ -93,14 +252,19 @@ function inspectWindowsInterfaces() {
 function downloadFileWithProgress(srcUrl, dest, onBytes, redirects = 0) {
   return new Promise((resolve, reject) => {
     if (redirects > 6) return reject(new Error('Too many redirects'));
-    const client = srcUrl.startsWith('https:') ? https : http;
-    const req = client.get(
+    if (!srcUrl.startsWith('https://')) {
+      return reject(new Error('Refusing non-HTTPS binary download'));
+    }
+    const req = https.get(
       srcUrl,
       { headers: { 'User-Agent': 'SILENT-VPN-Desktop/1.2' }, timeout: 25000 },
       (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
           const nextUrl = new URL(res.headers.location, srcUrl).toString();
+          if (!nextUrl.startsWith('https://')) {
+            return reject(new Error('Blocked insecure redirect to non-HTTPS URL'));
+          }
           return resolve(downloadFileWithProgress(nextUrl, dest, onBytes, redirects + 1));
         }
         if (res.statusCode !== 200) {
@@ -165,6 +329,12 @@ class SilentDesktopEngine {
     this.connectedAt = null;
     this.systemProxyEnabled = false;
     this.tunActive = false;
+    this.wireguardActive = false;
+    this.killSwitchEnabled = false;
+    this.killSwitchEngaged = false;
+    this.autoReconnectEnabled = false;
+    this.reconnecting = false;
+    this.reconnectAttempt = 0;
     this.activeMtu = 1280;
     this.activeIpv6Mode = 'block_leak';
     this.savedWinProxy = null;
@@ -174,6 +344,11 @@ class SilentDesktopEngine {
     this.logs = [];
     this._statusListeners = new Set();
     this._intentionalStop = false;
+    this._lastConnectOpts = null;
+    this._reconnectTimer = null;
+    this._networkMonitorTimer = null;
+    this._lastNetSig = '';
+    this._reconnectingNow = false;
   }
 
   onStatusChange(listener) {
@@ -193,6 +368,7 @@ class SilentDesktopEngine {
 
   recoverOrphanedWinProxy() {
     if (process.platform !== 'win32' || this.state === 'connected') return;
+    this.disableKillSwitch();
     try {
       const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
       const outEn = execFileSync('reg.exe', ['query', key, '/v', 'ProxyEnable'], { encoding: 'utf8', windowsHide: true });
@@ -216,7 +392,7 @@ class SilentDesktopEngine {
   _cleanupOrphanedClientCores() {
     if (process.platform !== 'win32') return;
     try {
-      const ps = `Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'xray.exe' -or $_.Name -eq 'sing-box.exe') -and $_.CommandLine -like '*desktop-dev*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+      const ps = `Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'xray.exe' -or $_.Name -eq 'sing-box.exe') -and ($_.CommandLine -like '*desktop-dev*' -or $_.CommandLine -like '*.silentvpn*configs*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
       execFileSync('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], { windowsHide: true, timeout: 4000 });
     } catch {}
   }
@@ -263,6 +439,12 @@ class SilentDesktopEngine {
       socks_proxy: this.state === 'connected' ? '127.0.0.1:10808' : null,
       http_proxy: this.state === 'connected' ? '127.0.0.1:10809' : null,
       system_proxy_enabled: this.systemProxyEnabled,
+      wireguard_active: this.wireguardActive,
+      kill_switch_enabled: this.killSwitchEnabled,
+      kill_switch_engaged: this.killSwitchEngaged,
+      auto_reconnect: this.autoReconnectEnabled,
+      reconnecting: this.reconnecting,
+      reconnect_attempt: this.reconnectAttempt,
       mtu: this.activeMtu,
       ipv6_mode: this.activeIpv6Mode,
       installed_binaries: {
@@ -338,7 +520,9 @@ class SilentDesktopEngine {
       onProgress?.(this.getStatus());
 
       const zip = new AdmZip(partPath);
-      const entry = zip.getEntries().find((e) => e.entryName.endsWith(`/${exeName}`) || e.entryName === exeName);
+      const entry = zip
+        .getEntries()
+        .find((e) => isSafeZipEntry(e.entryName) && (e.entryName.endsWith(`/${exeName}`) || e.entryName === exeName));
       if (!entry) throw new Error(`${exeName} not found inside archive`);
       fs.writeFileSync(targetBin, entry.getData());
       if (!isWin) fs.chmodSync(targetBin, 0o755);
@@ -415,7 +599,9 @@ class SilentDesktopEngine {
 
       if (isWin) {
         const zip = new AdmZip(partPath);
-        const entry = zip.getEntries().find((e) => e.entryName.endsWith(`/${exeName}`) || e.entryName === exeName);
+        const entry = zip
+          .getEntries()
+          .find((e) => isSafeZipEntry(e.entryName) && (e.entryName.endsWith(`/${exeName}`) || e.entryName === exeName));
         if (!entry) throw new Error(`${exeName} not found inside archive`);
         fs.writeFileSync(targetBin, entry.getData());
       } else {
@@ -747,38 +933,175 @@ class SilentDesktopEngine {
     );
   }
 
-  async connect({
-    apiBaseUrl,
-    accessToken,
-    deviceId,
-    devicePublicKey,
-    transportMode,
-    dnsMode,
-    routeSystemProxy,
-    tunnelMode,
-    mtu = 1280,
-    ipv6Mode = 'block_leak',
-  }) {
+  enableKillSwitch({ serverEndpointHost } = {}) {
+    if (process.platform !== 'win32') return false;
+    if (!isElevated()) {
+      this.killSwitchEngaged = false;
+      this.log('[kill-switch] notice: Windows Firewall Kill Switch requires Administrator rights (fail-closed proxy mode active).');
+      return false;
+    }
+    try {
+      this.disableKillSwitch({ silent: true });
+      const ruleArgsList = buildKillSwitchRuleArgs({ serverEndpointHost });
+      for (const args of ruleArgsList) {
+        execFileSync('netsh.exe', args, { windowsHide: true, timeout: 5000 });
+      }
+      this.killSwitchEngaged = true;
+      this.log('[kill-switch] Windows Firewall outbound leak block engaged');
+      return true;
+    } catch (err) {
+      this.killSwitchEngaged = false;
+      this.log(`[kill-switch] warning: could not engage firewall rules (${err?.message || err})`);
+      return false;
+    }
+  }
+
+  disableKillSwitch({ silent = false } = {}) {
+    if (process.platform !== 'win32') {
+      this.killSwitchEngaged = false;
+      return;
+    }
+    try {
+      execFileSync('netsh.exe', ['advfirewall', 'firewall', 'delete', 'rule', 'name=all', `group=${KILL_SWITCH_GROUP}`], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 4000,
+      });
+      if (!silent && this.killSwitchEngaged) {
+        this.log('[kill-switch] Windows Firewall rules cleaned up');
+      }
+    } catch {}
+    this.killSwitchEngaged = false;
+  }
+
+  _stopWatchdogTimers() {
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
+    if (this._networkMonitorTimer) {
+      clearInterval(this._networkMonitorTimer);
+      this._networkMonitorTimer = null;
+    }
+  }
+
+  _startNetworkWatchdog() {
+    if (this._networkMonitorTimer) clearInterval(this._networkMonitorTimer);
+    this._lastNetSig = getDefaultNetworkSignature();
+    this._networkMonitorTimer = setInterval(async () => {
+      if (this.state !== 'connected' || this._intentionalStop || this._reconnectingNow) return;
+      if (this.wireguardActive) return;
+      const curSig = getDefaultNetworkSignature();
+      if (curSig && curSig !== this._lastNetSig) {
+        this._lastNetSig = curSig;
+        this.log('[network] adapter change detected — verifying encrypted tunnel health');
+        try {
+          await this.verifyTunnelConnectivity(2);
+          this.log('[network] tunnel survived interface change');
+        } catch (err) {
+          this.log(`[network] tunnel stalled after network change: ${err?.message || err}`);
+          this._handleUnexpectedDrop('network-change-drop');
+        }
+      }
+    }, 6000);
+    if (typeof this._networkMonitorTimer.unref === 'function') {
+      this._networkMonitorTimer.unref();
+    }
+  }
+
+  _handleUnexpectedDrop(reason = 'unexpected-disconnect') {
+    if (this._intentionalStop || this._reconnectingNow) return;
+    if (this.autoReconnectEnabled && this._lastConnectOpts && this.reconnectAttempt < 3) {
+      const nextAttempt = this.reconnectAttempt + 1;
+      const delayMs = 1500 * Math.pow(2, nextAttempt - 1);
+      this.reconnectAttempt = nextAttempt;
+      this.reconnecting = true;
+      this.disconnect({ keepKillSwitch: this.killSwitchEnabled, keepReconnectState: true });
+      this.log(`[reconnect] attempt ${nextAttempt}/3 scheduled in ${delayMs}ms`);
+      this._emitStatus('reconnecting');
+      this._reconnectTimer = setTimeout(async () => {
+        if (this._intentionalStop) return;
+        this._reconnectingNow = true;
+        try {
+          await this.connect({ ...this._lastConnectOpts, _isReconnectAttempt: true });
+          this.reconnecting = false;
+          this.reconnectAttempt = 0;
+          this.log('[reconnect] encrypted tunnel restored cleanly');
+          this._emitStatus('reconnected');
+        } catch (err) {
+          this.log(`[reconnect] attempt ${nextAttempt}/3 failed: ${err?.message || err}`);
+          this._reconnectingNow = false;
+          if (this.reconnectAttempt >= 3) {
+            this.reconnecting = false;
+            this.disconnect();
+            this._emitStatus('unexpected-disconnect');
+          } else {
+            this._handleUnexpectedDrop('reconnect-retry');
+          }
+        } finally {
+          this._reconnectingNow = false;
+        }
+      }, delayMs);
+      return;
+    }
+    this.reconnecting = false;
     this.disconnect();
+    this._emitStatus(reason);
+  }
+
+  async connect(options) {
+    const {
+      apiBaseUrl,
+      accessToken,
+      deviceId,
+      devicePublicKey,
+      transportMode,
+      dnsMode,
+      routeSystemProxy,
+      tunnelMode,
+      mtu = 1280,
+      ipv6Mode = 'block_leak',
+      killSwitch = false,
+      autoReconnect = false,
+      _isReconnectAttempt = false,
+    } = options;
+
+    if (!_isReconnectAttempt) {
+      this.reconnectAttempt = 0;
+      this.reconnecting = false;
+    }
+    this.disconnect({ keepKillSwitch: _isReconnectAttempt && killSwitch, keepReconnectState: _isReconnectAttempt });
     this._cleanupOrphanedClientCores();
     this._intentionalStop = false;
     this.lastError = null;
+    this.killSwitchEnabled = Boolean(killSwitch);
+    this.autoReconnectEnabled = Boolean(autoReconnect);
+    this._lastConnectOpts = {
+      apiBaseUrl,
+      accessToken,
+      deviceId,
+      devicePublicKey,
+      transportMode,
+      dnsMode,
+      routeSystemProxy,
+      tunnelMode,
+      mtu,
+      ipv6Mode,
+      killSwitch,
+      autoReconnect,
+    };
+
     const clampedMtu = Number.isFinite(Number(mtu)) ? Math.max(1280, Math.min(1480, Math.round(Number(mtu)))) : 1280;
     const resolvedIpv6 = ipv6Mode === 'dual' ? 'dual' : 'block_leak';
     this.activeMtu = clampedMtu;
     this.activeIpv6Mode = resolvedIpv6;
 
-    if (transportMode === 'wireguard') {
-      throw new Error(
-        'Native WireGuard UDP (.conf) cannot auto-attach inside portable mode without WireGuard service; choose VLESS-REALITY (TCP 443) or WireGuard-TLS 443.'
-      );
-    }
-
+    const wantWireGuard = transportMode === 'wireguard';
     const wantTun = tunnelMode === 'tun';
-    if (wantTun) {
+    if (wantTun && !wantWireGuard) {
       if (!isElevated()) {
         throw new Error(
-          'Windows Wi-Fi TUN Adapter requires Administrator rights. Click "Enable Admin Wi-Fi TUN" above or switch to Browser Proxy mode.'
+          'Windows Wi-Fi TUN Adapter requires Administrator rights. Click "Enable Admin" above or switch to Browser Proxy mode.'
         );
       }
       const { conflictingVpns } = inspectWindowsInterfaces();
@@ -841,6 +1164,44 @@ class SilentDesktopEngine {
       }
     }
 
+    if (wantWireGuard) {
+      const wgParsed = validateWireGuardConfig(configText);
+      if (process.platform !== 'win32') {
+        throw new Error('Native kernel WireGuard service attachment in Electron currently supports Windows; use VLESS-REALITY or wg-quick CLI on Linux/macOS.');
+      }
+      const wgExe = findExecutable('wireguard');
+      if (!wgExe) {
+        throw new Error('WireGuard for Windows (wireguard.exe) is not installed. Install WireGuard or switch Stealth Protocol to VLESS-REALITY (TCP 443).');
+      }
+      if (!isElevated()) {
+        throw new Error('Native WireGuard kernel adapter requires Administrator privileges. Click "Enable Admin" above.');
+      }
+      const wgConfPath = path.join(CONF_DIR, `${WG_TUNNEL_NAME}.conf`);
+      fs.writeFileSync(wgConfPath, configText, { encoding: 'utf8', mode: 0o600 });
+      try {
+        execFileSync(wgExe, ['/installtunnelservice', wgConfPath], { windowsHide: true, timeout: 10000 });
+      } catch (wgErr) {
+        throw new Error(`WireGuard service failed to start: ${wgErr?.message || wgErr}`);
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+      this.wireguardActive = true;
+      this.tunActive = true;
+      this.state = 'connected';
+      this.activeDeviceId = deviceId;
+      this.activeServerId = cfg.server_id;
+      this.activeTransport = transportMode;
+      this.endpoint = cfg.endpoint;
+      this.assignedIp = cfg.assigned_address;
+      this.connectedAt = Date.now();
+      if (this.killSwitchEnabled) {
+        this.enableKillSwitch({ serverEndpointHost: wgParsed.endpointHost });
+      }
+      this.log(`[connect] Native WireGuard tunnel ${WG_TUNNEL_NAME} attached -> ${cfg.endpoint}`);
+      this._startNetworkWatchdog();
+      this._emitStatus('connected');
+      return this.getStatus();
+    }
+
     const xrayConfigJson = this._buildXrayConfigForTransport(transportMode, configText, dnsMode);
     const xrayBin = findExecutable('xray');
     if (!xrayBin) {
@@ -860,19 +1221,22 @@ class SilentDesktopEngine {
     this.proc = child;
     await new Promise((r) => setTimeout(r, 750));
     if (child.exitCode !== null) {
+      let xrayTail = '';
+      try {
+        xrayTail = fs.readFileSync(path.join(LOGS_DIR, 'desktop-xray.log'), 'utf8').trim().slice(-300);
+      } catch {}
       this.disconnect();
-      const errMsg = `Xray process exited early (code ${child.exitCode}). Check desktop-xray.log.`;
+      const errMsg = `Xray process exited early (code ${child.exitCode})${xrayTail ? `: ${xrayTail}` : '. Check desktop-xray.log.'}`;
       this.lastError = errMsg;
       throw new Error(errMsg);
     }
 
     child.once('exit', (code) => {
       if (this._intentionalStop || this.proc !== child) return;
-      const errMsg = `Encrypted core process exited unexpectedly (code ${code ?? 'unknown'}). Tunnel closed.`;
+      const errMsg = `Encrypted core process exited unexpectedly (code ${code ?? 'unknown'}).`;
       this.lastError = errMsg;
       this.log(`[watchdog] ${errMsg}`);
-      this.disconnect();
-      this._emitStatus('unexpected-disconnect');
+      this._handleUnexpectedDrop('unexpected-disconnect');
     });
 
     // Fail-closed connectivity check: verify encrypted traffic actually flows through 127.0.0.1:10809 before marking CONNECTED.
@@ -931,18 +1295,23 @@ class SilentDesktopEngine {
       this.tunActive = true;
       tunChild.once('exit', (code) => {
         if (this._intentionalStop || this.tunProc !== tunChild) return;
-        const errMsg = `SilentVPN TUN adapter exited unexpectedly (code ${code ?? 'unknown'}). Disconnecting tunnel to prevent unencrypted leaks.`;
+        const errMsg = `SilentVPN TUN adapter exited unexpectedly (code ${code ?? 'unknown'}).`;
         this.lastError = errMsg;
         this.log(`[watchdog] ${errMsg}`);
-        this.disconnect();
-        this._emitStatus('unexpected-disconnect');
+        this._handleUnexpectedDrop('unexpected-disconnect');
       });
-      this.log('[tun] SilentVPN Wintun virtual adapter started (TCP-tunneled DNS + full traffic routing)');
+      this.log('[tun] SilentVPN Wintun virtual adapter started (TCP-tunneled DNS + IPv6 leak shield)');
+      if (this.killSwitchEnabled) {
+        const epHost = String(cfg.endpoint || '').split(':')[0];
+        this.enableKillSwitch({ serverEndpointHost: epHost });
+      }
     } else if (routeSystemProxy) {
       this.enableSystemProxy();
     }
 
     this.state = 'connected';
+    this.reconnecting = false;
+    this.reconnectAttempt = 0;
     this.activeDeviceId = deviceId;
     this.activeServerId = cfg.server_id;
     this.activeTransport = transportMode;
@@ -950,15 +1319,39 @@ class SilentDesktopEngine {
     this.assignedIp = cfg.assigned_address;
     this.connectedAt = Date.now();
     this.log(`[connect] Xray core active & verified via ${cfg.server_id} (${transportMode})`);
+    this._startNetworkWatchdog();
     this._emitStatus('connected');
 
     return this.getStatus();
   }
 
-  disconnect() {
-    this._intentionalStop = true;
+  disconnect({ keepKillSwitch = false, keepReconnectState = false } = {}) {
+    this._intentionalStop = !keepReconnectState;
+    if (!keepReconnectState) {
+      this._stopWatchdogTimers();
+      this.reconnecting = false;
+      this.reconnectAttempt = 0;
+    } else if (this._networkMonitorTimer) {
+      clearInterval(this._networkMonitorTimer);
+      this._networkMonitorTimer = null;
+    }
+
     const wasConnected = this.state === 'connected';
+    if (!keepKillSwitch) {
+      this.disableKillSwitch();
+    }
     this.disableSystemProxy();
+
+    if (this.wireguardActive) {
+      try {
+        const wgExe = findExecutable('wireguard');
+        if (wgExe && process.platform === 'win32') {
+          execFileSync(wgExe, ['/uninstalltunnelservice', WG_TUNNEL_NAME], { stdio: 'ignore', windowsHide: true, timeout: 6000 });
+        }
+      } catch {}
+      this.wireguardActive = false;
+    }
+
     if (this.tunProc) {
       try {
         this.tunProc.kill('SIGTERM');
@@ -1039,4 +1432,12 @@ class SilentDesktopEngine {
   }
 }
 
-module.exports = { SilentDesktopEngine };
+module.exports = {
+  SilentDesktopEngine,
+  computePublicBlockCidrsExcluding,
+  buildKillSwitchRuleArgs,
+  isSafeZipEntry,
+  validateWireGuardConfig,
+  KILL_SWITCH_GROUP,
+  WG_TUNNEL_NAME,
+};

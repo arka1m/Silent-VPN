@@ -11,7 +11,9 @@
     "build:ui": "vite build",
     "test": "node --test tests/*.test.mjs",
     "start": "npm run build:ui && electron .",
-    "pack:win": "npm run build:ui && electron-builder --win nsis --x64",
+    "pack:win": "npm run build:ui && electron-builder --win nsis msi --x64",
+    "pack:win:nsis": "npm run build:ui && electron-builder --win nsis --x64",
+    "pack:win:msi": "npm run build:ui && electron-builder --win msi --x64",
     "pack:win:store": "npm run build:ui && electron-builder --win appx --x64",
     "pack:mac": "npm run build:ui && electron-builder --mac dmg",
     "pack:linux": "npm run build:ui && electron-builder --linux AppImage"
@@ -45,17 +47,36 @@
       "build/**/*"
     ],
     "win": {
-      "icon": "build/icon.png",
-      "requestedExecutionLevel": "highestAvailable",
+      "icon": "build/icon.ico",
+      "requestedExecutionLevel": "asInvoker",
+      "legalTrademarks": "SILENT VPN",
+      "signExts": [
+        ".dll",
+        ".exe",
+        ".msi"
+      ],
+      "signtoolOptions": {
+        "signingHashAlgorithms": [
+          "sha256"
+        ],
+        "rfc3161TimeStampServer": "http://timestamp.digicert.com",
+        "timeStampServer": "http://timestamp.digicert.com"
+      },
+      "verifyUpdateCodeSignature": true,
       "target": [
         {
           "target": "nsis",
           "arch": [
             "x64"
           ]
+        },
+        {
+          "target": "msi",
+          "arch": [
+            "x64"
+          ]
         }
-      ],
-      "artifactName": "Silent-VPN-Windows.exe"
+      ]
     },
     "nsis": {
       "oneClick": false,
@@ -63,11 +84,21 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": true,
+      "include": "build/installer.nsh",
       "shortcutName": "SILENT VPN",
-      "uninstallDisplayName": "SILENT VPN"
+      "uninstallDisplayName": "SILENT VPN",
+      "artifactName": "Silent-VPN-Windows.exe"
+    },
+    "msi": {
+      "oneClick": false,
+      "perMachine": false,
+      "warningsAsErrors": false,
+      "artifactName": "Silent-VPN-Windows.msi"
     },
     "appx": {
       "applicationId": "SilentVPN.Desktop",
+      "identityName": "SILENTVPN.Desktop",
       "displayName": "SILENT VPN",
       "publisherDisplayName": "SILENT VPN"
     },
