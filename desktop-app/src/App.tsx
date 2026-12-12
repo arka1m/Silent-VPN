@@ -1321,7 +1321,7 @@ export default function App() {
                     </div>
                     {engine?.active_server_id === 'local-dev-01' && (
                       <div className="col-span-2 rounded-lg border border-cyan-500/25 bg-cyan-500/10 px-2.5 py-1.5 text-[10px] text-cyan-200">
-                        Connected to Local Dev Node (127.0.0.1:19443). Real VLESS-REALITY encryption runs locally; deploy a remote Ubuntu VPS exit node to change your public IP location.
+                        <strong>Self-Test Loopback (127.0.0.1):</strong> Traffic still exits via your current Wi-Fi. Apps/games restricted by your campus network require a remote authorized VPS exit node (open <strong>Diag</strong> tab to inspect).
                       </div>
                     )}
                   </div>

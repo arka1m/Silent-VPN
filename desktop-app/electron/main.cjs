@@ -7,6 +7,14 @@ const { SilentDesktopEngine } = require('./engine.cjs');
 const { runFullDiagnostics } = require('./diagnostics.cjs');
 
 const VAULT_FILE = path.join(os.homedir(), '.silentvpn', 'vault.json');
+const MAIN_LOG_FILE = path.join(os.homedir(), '.silentvpn', 'logs', 'desktop-main.log');
+
+function logMain(line) {
+  try {
+    fs.mkdirSync(path.dirname(MAIN_LOG_FILE), { recursive: true });
+    fs.appendFileSync(MAIN_LOG_FILE, `${new Date().toISOString()} ${line}\n`, 'utf8');
+  } catch {}
+}
 
 function readVaultRaw() {
   try {
@@ -60,7 +68,9 @@ let trayIcon = null;
 let isQuitting = false;
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
+logMain(`[startup] pid=${process.pid} singleInstanceLock=${gotSingleInstanceLock}`);
 if (!gotSingleInstanceLock) {
+  logMain('[startup] another instance holds lock; calling app.quit()');
   app.quit();
 } else {
   app.on('second-instance', () => {
@@ -192,10 +202,12 @@ function setupTray() {
 
 app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return;
+  logMain('[startup] app.whenReady fired');
   Menu.setApplicationMenu(null);
   engine.recoverOrphanedWinProxy();
   createWindow();
   setupTray();
+  logMain('[startup] window + tray initialized');
 
   engine.onStatusChange((st, reason) => {
     updateTray(st);
@@ -351,6 +363,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 }
 
 process.on('uncaughtException', (err) => {
+  logMain(`[fatal] uncaughtException: ${err?.stack || err?.message || err}`);
   engine.log(`[main] fatal error: ${err?.message || err}`);
   engine.disconnect();
 });
