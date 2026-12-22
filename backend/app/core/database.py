@@ -5,16 +5,29 @@ from app.core.config import get_settings
 
 settings = get_settings()
 
-connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
+
+def normalize_database_url(url: str) -> str:
+    """Ensure standard postgres:// or postgresql:// URLs use the installed psycopg v3 driver."""
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://") and "+" not in url.split("://", 1)[0]:
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
+
+
+DATABASE_URL = normalize_database_url(settings.database_url)
+IS_SQLITE = DATABASE_URL.startswith("sqlite")
+
+connect_args = {"check_same_thread": False} if IS_SQLITE else {}
 
 engine = create_engine(
-    settings.database_url,
+    DATABASE_URL,
     connect_args=connect_args,
     pool_pre_ping=True,
 )
 
 # Enforce foreign key constraints in SQLite just like PostgreSQL
-if settings.database_url.startswith("sqlite"):
+if IS_SQLITE:
     @event.listens_for(engine, "connect")
     def _enable_sqlite_fk(dbapi_connection, _connection_record):
         cursor = dbapi_connection.cursor()
@@ -31,6 +44,7 @@ class Base(DeclarativeBase):
 def ensure_schema_columns() -> None:
     """Safely adds newly introduced anti-DPI columns on existing SQLite/PostgreSQL databases."""
     alterations = [
+        ("users", "token_version", "INTEGER NOT NULL DEFAULT 1"),
         ("vpn_servers", "supported_transports", "VARCHAR(255) NOT NULL DEFAULT 'wireguard,vless-reality,shadowsocks-2022,wireguard-over-tls443'"),
         ("vpn_servers", "reality_port", "INTEGER NOT NULL DEFAULT 443"),
         ("vpn_servers", "reality_public_key", "VARCHAR(128)"),
@@ -45,7 +59,7 @@ def ensure_schema_columns() -> None:
     ]
     with engine.begin() as conn:
         for table, col, ddl in alterations:
-            if settings.database_url.startswith("sqlite"):
+            if IS_SQLITE:
                 cols = {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})")).fetchall()}
                 if col not in cols:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))

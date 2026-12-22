@@ -66,66 +66,111 @@ def test_health_and_non_simulated_servers():
     assert fastest.status_code == 503
 
 
-def test_auth_lifecycle_register_login_refresh_and_reset():
-    reg = client.post(
-        "/api/v1/auth/register",
-        json={
-            "full_name": "Cyber Learner",
-            "email": "learner@example.com",
-            "password": "SuperStrong!Password2026",
-        },
-    )
-    assert reg.status_code == 201
-    tokens = reg.json()
-    assert tokens["user"]["role"] == "user"
-    assert tokens["user"]["plan_tier"] == "free"
+def test_auth_lifecycle_register_login_refresh_and_reset(monkeypatch):
+    sent_otps: list[dict] = []
 
-    # Refresh token rotation
-    ref = client.post("/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
-    assert ref.status_code == 200
-    rotated = ref.json()
-    assert rotated["refresh_token"] != tokens["refresh_token"]
+    def _fake_send_otp(**kwargs):
+        sent_otps.append(kwargs)
 
-    # Reusing old refresh token fails
-    reuse = client.post("/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
-    assert reuse.status_code == 401
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.local")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_FROM_EMAIL", "no-reply@silentvpn.local")
+    get_settings.cache_clear()
+    monkeypatch.setattr("app.api.routes.auth.send_password_reset_otp_email", _fake_send_otp)
 
-    # Forgot & reset password revokes active refresh tokens
-    forgot = client.post("/api/v1/auth/forgot-password", json={"email": "learner@example.com"})
-    assert forgot.status_code == 200
-    reset_tok = forgot.json()["dev_reset_token"]
+    try:
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "full_name": "Cyber Learner",
+                "email": "learner@example.com",
+                "password": "SuperStrong!Password2026",
+            },
+        )
+        assert reg.status_code == 201
+        tokens = reg.json()
+        assert tokens["user"]["role"] == "user"
+        assert tokens["user"]["plan_tier"] == "free"
 
-    reset = client.post(
-        "/api/v1/auth/reset-password",
-        json={"token": reset_tok, "new_password": "NewHardened!Password2026"},
-    )
-    assert reset.status_code == 200
+        # Refresh token rotation
+        ref = client.post("/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+        assert ref.status_code == 200
+        rotated = ref.json()
+        assert rotated["refresh_token"] != tokens["refresh_token"]
 
-    old_login = client.post(
-        "/api/v1/auth/login",
-        json={"email": "learner@example.com", "password": "SuperStrong!Password2026"},
-    )
-    assert old_login.status_code == 401
+        # Reusing old refresh token fails
+        reuse = client.post("/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+        assert reuse.status_code == 401
 
-    new_login = client.post(
-        "/api/v1/auth/login",
-        json={"email": "learner@example.com", "password": "NewHardened!Password2026"},
-    )
-    assert new_login.status_code == 200
-    fresh_tokens = new_login.json()
+        # Forgot password dispatches 6-digit OTP via email (never exposes OTP in JSON) & revokes sessions upon reset
+        forgot = client.post("/api/v1/auth/forgot-password", json={"email": "learner@example.com"})
+        assert forgot.status_code == 200
+        forgot_body = forgot.json()
+        assert "dev_reset_token" not in forgot_body
+        assert "token" not in forgot_body
+        assert "otp" not in forgot_body
+        assert len(sent_otps) == 1
+        otp_code = sent_otps[0]["otp_code"]
+        assert len(otp_code) == 6 and otp_code.isdigit()
 
-    # Logout must still revoke refresh token cleanly even if access token is expired/invalid
-    logout_res = client.post(
-        "/api/v1/auth/logout",
-        headers={"Authorization": "Bearer expired.or.invalid.jwt"},
-        json={"refresh_token": fresh_tokens["refresh_token"]},
-    )
-    assert logout_res.status_code == 200
-    after_logout_refresh = client.post(
-        "/api/v1/auth/refresh",
-        json={"refresh_token": fresh_tokens["refresh_token"]},
-    )
-    assert after_logout_refresh.status_code == 401
+        verified = client.post(
+            "/api/v1/auth/verify-reset-otp",
+            json={"email": "learner@example.com", "otp": otp_code},
+        )
+        assert verified.status_code == 200
+        assert verified.json()["verified"] is True
+        reset_tok = verified.json()["reset_token"]
+
+        reset = client.post(
+            "/api/v1/auth/reset-password",
+            json={
+                "reset_token": reset_tok,
+                "new_password": "NewHardened!Password2026",
+                "confirm_password": "NewHardened!Password2026",
+            },
+        )
+        assert reset.status_code == 200
+
+        # Active access & refresh tokens issued prior to reset must be rejected
+        assert (
+            client.get(
+                "/api/v1/users/me",
+                headers={"Authorization": f"Bearer {rotated['access_token']}"},
+            ).status_code
+            == 401
+        )
+        assert (
+            client.post("/api/v1/auth/refresh", json={"refresh_token": rotated["refresh_token"]}).status_code
+            == 401
+        )
+
+        old_login = client.post(
+            "/api/v1/auth/login",
+            json={"email": "learner@example.com", "password": "SuperStrong!Password2026"},
+        )
+        assert old_login.status_code == 401
+
+        new_login = client.post(
+            "/api/v1/auth/login",
+            json={"email": "learner@example.com", "password": "NewHardened!Password2026"},
+        )
+        assert new_login.status_code == 200
+        fresh_tokens = new_login.json()
+
+        # Logout must still revoke refresh token cleanly even if access token is expired/invalid
+        logout_res = client.post(
+            "/api/v1/auth/logout",
+            headers={"Authorization": "Bearer expired.or.invalid.jwt"},
+            json={"refresh_token": fresh_tokens["refresh_token"]},
+        )
+        assert logout_res.status_code == 200
+        after_logout_refresh = client.post(
+            "/api/v1/auth/refresh",
+            json={"refresh_token": fresh_tokens["refresh_token"]},
+        )
+        assert after_logout_refresh.status_code == 401
+    finally:
+        get_settings.cache_clear()
 
 
 def test_expired_and_tampered_access_tokens_rejected():
@@ -1021,3 +1066,470 @@ def test_stale_server_marked_offline_after_timeout():
     assert servers["sg-sin-01"]["status"] == "planned"
     assert client.get("/api/v1/servers/fastest").status_code == 503
     assert client.get("/api/v1/health").json()["servers_online"] == 0
+
+
+def test_forgot_password_email_otp_security_suite(monkeypatch):
+    import email
+    import re
+    import socket
+    import threading
+    from datetime import datetime, timedelta, timezone
+    from app.core.security import generate_opaque_token
+    from app.models.entities import AuditLog, PasswordResetOtp
+
+    # Test Gmail App Password whitespace normalization (keeps 16-char grouped passwords clean)
+    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setenv("SMTP_USERNAME", "sender@gmail.com")
+    monkeypatch.setenv("SMTP_PASSWORD", "abcd efgh ijkl mnop")
+    monkeypatch.setenv("SMTP_FROM_EMAIL", "sender@gmail.com")
+    get_settings.cache_clear()
+    assert get_settings().resolved_smtp_password() == "abcdefghijklmnop"
+    assert get_settings().is_smtp_configured() is True
+
+    # Loopback TCP SMTP sink solely for unit/API MIME formatting & state tests (not production Gmail)
+    received_messages: list[bytes] = []
+    srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv_sock.bind(("127.0.0.1", 0))
+    srv_sock.listen(5)
+    smtp_port = srv_sock.getsockname()[1]
+    stop_event = threading.Event()
+
+    def _smtp_loop():
+        srv_sock.settimeout(0.2)
+        while not stop_event.is_set():
+            try:
+                conn, _ = srv_sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.sendall(b"220 silentvpn.local ESMTP Ready\r\n")
+                buf = b""
+                in_data = False
+                data_buf = bytearray()
+                while True:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    if in_data:
+                        data_buf.extend(chunk)
+                        if b"\r\n.\r\n" in data_buf:
+                            payload_bytes = bytes(data_buf).split(b"\r\n.\r\n", 1)[0]
+                            received_messages.append(payload_bytes)
+                            conn.sendall(b"250 2.0.0 Queued\r\n")
+                            in_data = False
+                            data_buf.clear()
+                        continue
+                    buf += chunk
+                    while b"\r\n" in buf:
+                        line, buf = buf.split(b"\r\n", 1)
+                        cmd = line.decode("utf-8", errors="replace").upper()
+                        if cmd.startswith("EHLO") or cmd.startswith("HELO"):
+                            conn.sendall(b"250-silentvpn.local\r\n250 OK\r\n")
+                        elif cmd.startswith("MAIL FROM") or cmd.startswith("RCPT TO"):
+                            conn.sendall(b"250 OK\r\n")
+                        elif cmd == "DATA":
+                            conn.sendall(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                            in_data = True
+                            if buf:
+                                data_buf.extend(buf)
+                                buf = b""
+                            break
+                        elif cmd == "QUIT":
+                            conn.sendall(b"221 Bye\r\n")
+                            break
+                        else:
+                            conn.sendall(b"250 OK\r\n")
+
+    smtp_thread = threading.Thread(target=_smtp_loop, daemon=True)
+    smtp_thread.start()
+
+    def _extract_body_and_otp(raw_email: bytes) -> tuple[str, str, str]:
+        msg = email.message_from_bytes(raw_email)
+        text_part = ""
+        html_part = ""
+        for part in msg.walk():
+            if part.is_multipart():
+                continue
+            raw_bytes = part.get_payload(decode=True)
+            if raw_bytes is None:
+                continue
+            ctype = part.get_content_type()
+            payload_str = raw_bytes.decode("utf-8", errors="replace")
+            if ctype == "text/plain":
+                text_part = payload_str
+            elif ctype == "text/html":
+                html_part = payload_str
+        match = re.search(r"Your 6-digit Password Reset OTP Code:\s+(\d{6})", text_part)
+        assert match is not None, f"6-digit OTP not found in email body: {text_part}"
+        return text_part, html_part, match.group(1)
+
+    try:
+        # 0. Missing or incomplete SMTP fails closed uniformly
+        monkeypatch.setenv("SMTP_HOST", "")
+        monkeypatch.setenv("SMTP_FROM_EMAIL", "")
+        get_settings.cache_clear()
+        assert client.post("/api/v1/auth/forgot-password", json={"email": "missing@example.com"}).status_code == 503
+
+        monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+        monkeypatch.setenv("SMTP_USERNAME", "sender@example.com")
+        monkeypatch.setenv("SMTP_PASSWORD", "")
+        monkeypatch.setenv("SMTP_FROM_EMAIL", "sender@example.com")
+        get_settings.cache_clear()
+        assert client.post("/api/v1/auth/forgot-password", json={"email": "missing@example.com"}).status_code == 503
+        monkeypatch.setenv("SMTP_USERNAME", "")
+
+        # Connect local MIME test sink
+        monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
+        monkeypatch.setenv("SMTP_PORT", str(smtp_port))
+        monkeypatch.setenv("SMTP_FROM_EMAIL", "security@silentvpn.local")
+        monkeypatch.setenv("SMTP_USE_TLS", "false")
+        monkeypatch.setenv("SMTP_USE_SSL", "false")
+        get_settings.cache_clear()
+
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "full_name": "OTP Reset User",
+                "email": "otpuser@example.com",
+                "password": "Initial!Password2026",
+            },
+        )
+        assert reg.status_code == 201
+        old_access = reg.json()["access_token"]
+        old_refresh = reg.json()["refresh_token"]
+        user_id = reg.json()["user"]["id"]
+
+        # 1. Unregistered email receives generic 200 OK with zero emails sent & enforces same 60s cooldown
+        unreg = client.post("/api/v1/auth/forgot-password", json={"email": "notregistered@example.com"})
+        assert unreg.status_code == 200
+        unreg_json = unreg.json()
+        assert "dev_reset_token" not in unreg_json
+        assert "otp" not in unreg_json
+        assert len(received_messages) == 0
+        assert (
+            client.post("/api/v1/auth/forgot-password", json={"email": "notregistered@example.com"}).status_code
+            == 429
+        )
+
+        # 2. Registered email receives branded SILENT VPN email with 5-min 6-digit OTP
+        forgot = client.post("/api/v1/auth/forgot-password", json={"email": "otpuser@example.com"})
+        assert forgot.status_code == 200
+        assert forgot.json()["message"] == unreg_json["message"]
+        assert "otp" not in forgot.json()
+        assert len(received_messages) == 1
+
+        text_part, html_part, first_otp = _extract_body_and_otp(received_messages[0])
+        assert "5 minutes" in text_part
+        assert "never changes your google account" in text_part.lower()
+        assert "SILENT" in html_part
+        assert first_otp in html_part
+
+        # Verify only salted HMAC hash is stored in DB and plaintext OTP never appears in audit logs
+        db = SessionLocal()
+        try:
+            otp_row = db.query(PasswordResetOtp).filter(PasswordResetOtp.user_id == user_id).first()
+            assert otp_row is not None
+            assert otp_row.otp_hash != first_otp
+            assert first_otp not in otp_row.otp_hash
+            ttl_seconds = (otp_row.expires_at.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)).total_seconds()
+            assert 200 <= ttl_seconds <= 310
+            logs = db.query(AuditLog).filter(AuditLog.actor_user_id == user_id).all()
+            for log in logs:
+                assert first_otp not in log.detail
+        finally:
+            db.close()
+
+        # 3. Cooldown prevents immediate resend; after cooldown, resend invalidates previous OTP
+        assert client.post("/api/v1/auth/forgot-password", json={"email": "otpuser@example.com"}).status_code == 429
+        with rate_limiter._lock:
+            rate_limiter._cooldowns.clear()
+
+        resend = client.post("/api/v1/auth/forgot-password", json={"email": "otpuser@example.com"})
+        assert resend.status_code == 200
+        assert len(received_messages) == 2
+        _, _, second_otp = _extract_body_and_otp(received_messages[1])
+
+        assert (
+            client.post("/api/v1/auth/verify-reset-otp", json={"email": "otpuser@example.com", "otp": first_otp})
+            .status_code
+            == 400
+        )
+
+        # 4. Expired OTP (> 5 minutes) is rejected
+        db = SessionLocal()
+        try:
+            active_otp = (
+                db.query(PasswordResetOtp)
+                .filter(PasswordResetOtp.user_id == user_id, PasswordResetOtp.used.is_(False))
+                .first()
+            )
+            assert active_otp is not None
+            active_otp.expires_at = datetime.now(timezone.utc) - timedelta(seconds=10)
+            db.commit()
+        finally:
+            db.close()
+
+        exp_res = client.post(
+            "/api/v1/auth/verify-reset-otp",
+            json={"email": "otpuser@example.com", "otp": second_otp},
+        )
+        assert exp_res.status_code == 400
+        assert "expired" in exp_res.json()["detail"].lower()
+
+        # 5. Fresh OTP rejects wrong codes (and locks after 5 failed attempts)
+        with rate_limiter._lock:
+            rate_limiter._cooldowns.clear()
+        assert client.post("/api/v1/auth/forgot-password", json={"email": "otpuser@example.com"}).status_code == 200
+        _, _, third_otp = _extract_body_and_otp(received_messages[2])
+        wrong_otp = "000000" if third_otp != "000000" else "999999"
+        for attempt in range(4):
+            assert (
+                client.post("/api/v1/auth/verify-reset-otp", json={"email": "otpuser@example.com", "otp": wrong_otp})
+                .status_code
+                == 400
+            )
+        assert (
+            client.post("/api/v1/auth/verify-reset-otp", json={"email": "otpuser@example.com", "otp": wrong_otp})
+            .status_code
+            == 429
+        )
+
+        # 6. Fresh 4th OTP verifies cleanly, cannot be reused, and /reset-password cannot be bypassed
+        with rate_limiter._lock:
+            rate_limiter._cooldowns.clear()
+            rate_limiter._buckets.clear()
+        assert client.post("/api/v1/auth/forgot-password", json={"email": "otpuser@example.com"}).status_code == 200
+        _, _, fourth_otp = _extract_body_and_otp(received_messages[3])
+
+        # Direct API bypass without OTP verification fails
+        assert (
+            client.post(
+                "/api/v1/auth/reset-password",
+                json={
+                    "reset_token": generate_opaque_token(),
+                    "new_password": "Valid!Pass99",
+                    "confirm_password": "Valid!Pass99",
+                },
+            ).status_code
+            == 400
+        )
+
+        ver_ok = client.post(
+            "/api/v1/auth/verify-reset-otp",
+            json={"email": "otpuser@example.com", "otp": fourth_otp},
+        )
+        assert ver_ok.status_code == 200
+        reset_tok = ver_ok.json()["reset_token"]
+
+        # OTP cannot be verified a second time
+        assert (
+            client.post("/api/v1/auth/verify-reset-otp", json={"email": "otpuser@example.com", "otp": fourth_otp})
+            .status_code
+            == 400
+        )
+
+        # Weak password & confirmation mismatch rejected
+        assert (
+            client.post(
+                "/api/v1/auth/reset-password",
+                json={"reset_token": reset_tok, "new_password": "weak", "confirm_password": "weak"},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/api/v1/auth/reset-password",
+                json={
+                    "reset_token": reset_tok,
+                    "new_password": "Valid!Pass99",
+                    "confirm_password": "Mismatch!Pass99",
+                },
+            ).status_code
+            == 422
+        )
+
+        # 7. Valid reset updates Argon2id password, invalidates token (single-use), revokes sessions
+        reset_ok = client.post(
+            "/api/v1/auth/reset-password",
+            json={
+                "reset_token": reset_tok,
+                "new_password": "Valid!Pass99",
+                "confirm_password": "Valid!Pass99",
+            },
+        )
+        assert reset_ok.status_code == 200
+        assert reset_ok.json()["status"] == "password_updated"
+
+        # Single-use reset_token cannot be reused
+        assert (
+            client.post(
+                "/api/v1/auth/reset-password",
+                json={
+                    "reset_token": reset_tok,
+                    "new_password": "Another!Pass99",
+                    "confirm_password": "Another!Pass99",
+                },
+            ).status_code
+            == 400
+        )
+
+        # Old JWT access and refresh tokens rejected; old password rejected; new password logs in
+        assert (
+            client.get("/api/v1/users/me", headers={"Authorization": f"Bearer {old_access}"}).status_code
+            == 401
+        )
+        assert client.post("/api/v1/auth/refresh", json={"refresh_token": old_refresh}).status_code == 401
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                json={"email": "otpuser@example.com", "password": "Initial!Password2026"},
+            ).status_code
+            == 401
+        )
+        login_ok = client.post(
+            "/api/v1/auth/login",
+            json={"email": "otpuser@example.com", "password": "Valid!Pass99"},
+        )
+        assert login_ok.status_code == 200
+    finally:
+        stop_event.set()
+        srv_sock.close()
+        smtp_thread.join(timeout=2)
+        get_settings.cache_clear()
+
+
+def test_database_url_normalization_supports_cloud_postgres_and_sqlite() -> None:
+    from app.core.database import normalize_database_url
+
+    assert normalize_database_url("sqlite:///./silent_vpn.db") == "sqlite:///./silent_vpn.db"
+    assert (
+        normalize_database_url("postgres://user:pass@host:5432/silent_vpn")
+        == "postgresql+psycopg://user:pass@host:5432/silent_vpn"
+    )
+    assert (
+        normalize_database_url("postgresql://user:pass@host:5432/silent_vpn")
+        == "postgresql+psycopg://user:pass@host:5432/silent_vpn"
+    )
+    assert (
+        normalize_database_url("postgresql+psycopg://user:pass@host:5432/silent_vpn")
+        == "postgresql+psycopg://user:pass@host:5432/silent_vpn"
+    )
+
+
+def test_registration_validation_argon2id_duplicate_protection_and_login() -> None:
+    # 1. Missing / whitespace full_name rejected
+    assert (
+        client.post(
+            "/api/v1/auth/register",
+            json={
+                "full_name": "   ",
+                "email": "valid1@example.com",
+                "password": "StrongPass!2026",
+                "confirm_password": "StrongPass!2026",
+                "accepted_terms": True,
+            },
+        ).status_code
+        == 422
+    )
+
+    # 2. Invalid email rejected
+    assert (
+        client.post(
+            "/api/v1/auth/register",
+            json={
+                "full_name": "Alice",
+                "email": "bad-email",
+                "password": "StrongPass!2026",
+                "confirm_password": "StrongPass!2026",
+                "accepted_terms": True,
+            },
+        ).status_code
+        == 422
+    )
+
+    # 3. Short password (< 12 chars) rejected
+    assert (
+        client.post(
+            "/api/v1/auth/register",
+            json={
+                "full_name": "Alice",
+                "email": "valid1@example.com",
+                "password": "Short!23",
+                "confirm_password": "Short!23",
+                "accepted_terms": True,
+            },
+        ).status_code
+        == 422
+    )
+
+    # 4. Mismatched password & confirm_password rejected
+    mismatch = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Alice",
+            "email": "valid1@example.com",
+            "password": "StrongPass!2026",
+            "confirm_password": "OtherPass!2026",
+            "accepted_terms": True,
+        },
+    )
+    assert mismatch.status_code == 422
+
+    # 5. Unchecked accepted_terms rejected
+    assert (
+        client.post(
+            "/api/v1/auth/register",
+            json={
+                "full_name": "Alice",
+                "email": "valid1@example.com",
+                "password": "StrongPass!2026",
+                "confirm_password": "StrongPass!2026",
+                "accepted_terms": False,
+            },
+        ).status_code
+        == 422
+    )
+
+    # 6. Valid registration persists Argon2id hash in DB and blocks case-variant duplicates
+    ok = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Alice Cyber",
+            "email": "Alice.Cyber@Example.COM",
+            "password": "StrongPass!2026",
+            "confirm_password": "StrongPass!2026",
+            "accepted_terms": True,
+        },
+    )
+    assert ok.status_code == 201
+    assert ok.json()["user"]["email"] == "alice.cyber@example.com"
+
+    db = SessionLocal()
+    try:
+        saved = db.query(User).filter(User.email == "alice.cyber@example.com").first()
+        assert saved is not None
+        assert saved.password_hash.startswith("$argon2id$")
+    finally:
+        db.close()
+
+    dup = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Alice Duplicate",
+            "email": "alice.cyber@example.com",
+            "password": "StrongPass!2026",
+            "confirm_password": "StrongPass!2026",
+            "accepted_terms": True,
+        },
+    )
+    assert dup.status_code == 409
+
+    # 7. Newly registered user logs in cleanly
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "alice.cyber@example.com", "password": "StrongPass!2026"},
+    )
+    assert login.status_code == 200
+    assert login.json()["user"]["full_name"] == "Alice Cyber"

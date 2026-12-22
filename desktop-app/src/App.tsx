@@ -27,6 +27,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { SilentLogo } from '@web/components/SilentLogo';
+import {
+  ForgotPasswordFlow,
+  type OtpDispatchResponse,
+  type OtpVerifyResponse,
+} from '@web/components/ForgotPasswordFlow';
 import { WorldMap } from '@web/components/WorldMap';
 import { PLANNED_SERVER_LOCATIONS } from '@web/data/vpnCatalog';
 import type {
@@ -272,6 +277,11 @@ async function apiJson<T>(
   let res: Response;
   try {
     res = await fetch(url, { ...options, headers, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError(0, `Request to ${baseUrl} timed out.`);
+    }
+    throw new ApiError(0, `Unable to reach Control Plane at ${baseUrl}.`);
   } finally {
     window.clearTimeout(timer);
   }
@@ -283,8 +293,15 @@ async function apiJson<T>(
     parsed = {};
   }
   if (!res.ok) {
+    const firstDetail =
+      Array.isArray(parsed.detail) &&
+      parsed.detail[0] &&
+      typeof (parsed.detail[0] as { msg?: unknown }).msg === 'string'
+        ? String((parsed.detail[0] as { msg: string }).msg).replace(/^Value error,\s*/i, '')
+        : null;
     const msg =
       (typeof parsed.detail === 'string' && parsed.detail) ||
+      firstDetail ||
       `Request failed (HTTP ${res.status})`;
     throw new ApiError(res.status, msg);
   }
@@ -308,17 +325,21 @@ export default function App() {
   });
 
   // Auth form & OS-vault remembered credentials (blank until user logs in on this device)
-  const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
+  const [authMode, setAuthMode] = useState<'register' | 'login' | 'forgot'>('register');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [acceptedLegal, setAcceptedLegal] = useState(false);
   const [rememberCredentials, setRememberCredentials] = useState(true);
   const [vaultAccounts, setVaultAccounts] = useState<VaultAccount[]>([]);
   const [manualSignedOut, setManualSignedOut] = useState(false);
   const [showApiConfig, setShowApiConfig] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authSuccess, setAuthSuccess] = useState<string | null>(null);
 
   // App state
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
@@ -601,17 +622,62 @@ export default function App() {
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    setAuthSuccess(null);
+
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanName = fullName.trim();
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setAuthError('Enter a valid email address.');
+      return;
+    }
+
+    if (authMode === 'register') {
+      if (cleanName.length < 2) {
+        setAuthError('Account Name / Alias must be at least 2 characters.');
+        return;
+      }
+      if (password.length < 12) {
+        setAuthError('For security, passwords must be at least 12 characters.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setAuthError('Passwords do not match.');
+        return;
+      }
+      if (!acceptedLegal) {
+        setAuthError('Please accept the Terms & Conditions and Privacy Policy.');
+        return;
+      }
+    } else if (password.length < 8) {
+      setAuthError('Password must be at least 8 characters.');
+      return;
+    }
+
     setAuthBusy(true);
     try {
-      const path = authMode === 'register' ? '/auth/register' : '/auth/login';
-      const cleanEmail = email.trim().toLowerCase();
-      const body =
-        authMode === 'register'
-          ? { full_name: fullName.trim() || 'Silent User', email: cleanEmail, password }
-          : { email: cleanEmail, password };
-      const data = await apiJson<AuthSession>(apiBaseUrl, path, {
+      if (authMode === 'register') {
+        await apiJson<AuthSession>(apiBaseUrl, '/auth/register', {
+          method: 'POST',
+          body: JSON.stringify({
+            full_name: cleanName,
+            email: cleanEmail,
+            password,
+            confirm_password: confirmPassword,
+            accepted_terms: true,
+          }),
+        });
+        setPassword('');
+        setConfirmPassword('');
+        setAuthMode('login');
+        setEmail(cleanEmail);
+        setAuthSuccess('Account created successfully! Sign in with your new password.');
+        return;
+      }
+
+      const data = await apiJson<AuthSession>(apiBaseUrl, '/auth/login', {
         method: 'POST',
-        body: JSON.stringify(body),
+        body: JSON.stringify({ email: cleanEmail, password }),
       });
       setManualSignedOut(false);
       persistSession(data);
@@ -1067,6 +1133,57 @@ export default function App() {
           </div>
 
           <div className="glow-card relative z-10 w-full max-w-md rounded-2xl border border-emerald-900/50 bg-[#070d0b]/95 p-6 backdrop-blur-xl">
+            {authMode === 'forgot' ? (
+              <ForgotPasswordFlow
+                initialEmail={email}
+                onRequestOtp={async (targetEmail) =>
+                  apiJson<OtpDispatchResponse>(
+                    apiBaseUrl,
+                    '/auth/forgot-password',
+                    {
+                      method: 'POST',
+                      body: JSON.stringify({ email: targetEmail }),
+                    }
+                  )
+                }
+                onVerifyOtp={async (targetEmail, otpCode) =>
+                  apiJson<OtpVerifyResponse>(
+                    apiBaseUrl,
+                    '/auth/verify-reset-otp',
+                    {
+                      method: 'POST',
+                      body: JSON.stringify({ email: targetEmail, otp: otpCode }),
+                    }
+                  )
+                }
+                onResetPassword={async (resetToken, nextPassword, confirmNextPassword) =>
+                  apiJson<{ status: string }>(
+                    apiBaseUrl,
+                    '/auth/reset-password',
+                    {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        reset_token: resetToken,
+                        new_password: nextPassword,
+                        confirm_password: confirmNextPassword,
+                      }),
+                    }
+                  )
+                }
+                onPasswordUpdated={async () => {
+                  setPassword('');
+                  if (bridge) {
+                    await bridge.setAutoLogin(false);
+                  }
+                }}
+                onNavigateToLogin={() => {
+                  setAuthError(null);
+                  setAuthMode('login');
+                }}
+                loginLinkLabel="Back to Sign In"
+              />
+            ) : (
+              <>
             <div className="mb-5 text-center">
               <div className="mx-auto mb-3 flex justify-center">
                 <SilentLogo size={42} showText={false} />
@@ -1085,6 +1202,7 @@ export default function App() {
                 onClick={() => {
                   setAuthMode('register');
                   setAuthError(null);
+                  setAuthSuccess(null);
                 }}
                 className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
                   authMode === 'register'
@@ -1100,6 +1218,7 @@ export default function App() {
                 onClick={() => {
                   setAuthMode('login');
                   setAuthError(null);
+                  setAuthSuccess(null);
                 }}
                 className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
                   authMode === 'login'
@@ -1164,15 +1283,29 @@ export default function App() {
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-zinc-400">Password</label>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="block text-[11px] font-medium text-zinc-400">Password</label>
+                  {authMode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthError(null);
+                        setAuthMode('forgot');
+                      }}
+                      className="text-[11px] font-medium text-[#00ff88] hover:underline"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
-                    minLength={6}
+                    minLength={authMode === 'register' ? 12 : 8}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
+                    placeholder={authMode === 'register' ? 'Minimum 12 characters' : 'Enter password'}
                     className="w-full rounded-xl border border-emerald-950/80 bg-[#040706] px-3 py-2 pr-9 text-sm text-white placeholder-zinc-600 focus:border-emerald-500 focus:outline-none"
                   />
                   <button
@@ -1186,6 +1319,54 @@ export default function App() {
                 </div>
               </div>
 
+              {authMode === 'register' && (
+                <>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                      Confirm Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        required
+                        minLength={12}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Re-enter password"
+                        className="w-full rounded-xl border border-emerald-950/80 bg-[#040706] px-3 py-2 pr-9 text-sm text-white placeholder-zinc-600 focus:border-emerald-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((v) => !v)}
+                        title={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                        className="absolute inset-y-0 right-2.5 flex items-center text-zinc-400 hover:text-zinc-200"
+                      >
+                        {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    {confirmPassword.length > 0 && (
+                      <p
+                        className={`mt-1 text-[11px] ${
+                          password === confirmPassword ? 'text-[#00ff88]' : 'text-rose-400'
+                        }`}
+                      >
+                        {password === confirmPassword ? 'Passwords match' : 'Passwords do not match.'}
+                      </p>
+                    )}
+                  </div>
+
+                  <label className="flex cursor-pointer items-start gap-2 text-[11px] text-zinc-400">
+                    <input
+                      type="checkbox"
+                      checked={acceptedLegal}
+                      onChange={(e) => setAcceptedLegal(e.target.checked)}
+                      className="mt-0.5 accent-emerald-500"
+                    />
+                    <span>I accept the SILENT VPN Terms &amp; Conditions and Privacy Policy.</span>
+                  </label>
+                </>
+              )}
+
               <label className="flex cursor-pointer items-center justify-between text-[11px] text-zinc-400">
                 <span>Save encrypted login &amp; auto-login next time</span>
                 <input
@@ -1195,6 +1376,12 @@ export default function App() {
                   className="h-3.5 w-3.5 accent-emerald-500"
                 />
               </label>
+
+              {authSuccess && (
+                <div className="rounded-xl border border-[#00ff88]/40 bg-[#00ff88]/10 px-3 py-2 text-xs text-emerald-200">
+                  {authSuccess}
+                </div>
+              )}
 
               {authError && (
                 <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
@@ -1211,10 +1398,12 @@ export default function App() {
                 {authBusy
                   ? 'Connecting...'
                   : authMode === 'register'
-                    ? 'Create Free Account & Enter'
+                    ? 'Create Free Account'
                     : 'Sign In to SILENT VPN'}
               </button>
             </form>
+              </>
+            )}
 
             <div className="mt-4 border-t border-emerald-950/70 pt-3">
               <button

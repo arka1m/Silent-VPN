@@ -1,6 +1,7 @@
 from app.models.entities import (
     AuditLog,
     Device,
+    PasswordResetOtp,
     PasswordResetToken,
     RefreshToken,
     SupportTicket,
@@ -11,6 +12,7 @@ from app.models.entities import (
 __all__ = [
     "AuditLog",
     "Device",
+    "PasswordResetOtp",
     "PasswordResetToken",
     "RefreshToken",
     "SupportTicket",

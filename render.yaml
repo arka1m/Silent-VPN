@@ -1,0 +1,52 @@
+# SILENT VPN — Render Cloud Hosting Blueprint (Backend API + Managed PostgreSQL)
+# Auto-deploys from GitHub `main` without keeping your personal laptop switched on.
+# Connect this blueprint once at https://dashboard.render.com -> Blueprints -> New Blueprint Instance.
+
+databases:
+  - name: silent-vpn-db
+    plan: free
+    databaseName: silent_vpn
+    user: silent_vpn_user
+
+services:
+  - type: web
+    name: silent-vpn-api
+    runtime: docker
+    plan: free
+    branch: main
+    autoDeploy: true
+    dockerfilePath: ./docker/backend.Dockerfile
+    dockerContext: .
+    dockerCommand: sh -c "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: PORT
+        value: "8000"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: silent-vpn-db
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: NODE_AGENT_SHARED_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://arka1m.github.io
+      - key: FRONTEND_BASE_URL
+        value: https://arka1m.github.io/Silent-VPN
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM_EMAIL
+        sync: false
+      - key: SMTP_USE_TLS
+        value: "true"
+      - key: SMTP_USE_SSL
+        value: "false"

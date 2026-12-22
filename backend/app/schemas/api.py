@@ -1,7 +1,21 @@
 from datetime import datetime
 from typing import Literal
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 from app.core.security import validate_wireguard_public_key
+
+
+def _validate_strong_password(value: str) -> str:
+    if len(value) < 8:
+        raise ValueError("Password must be at least 8 characters long.")
+    if not any(ch.isupper() for ch in value):
+        raise ValueError("Password must include at least one uppercase letter.")
+    if not any(ch.islower() for ch in value):
+        raise ValueError("Password must include at least one lowercase letter.")
+    if not any(ch.isdigit() for ch in value):
+        raise ValueError("Password must include at least one number.")
+    if not any(not ch.isalnum() and not ch.isspace() for ch in value):
+        raise ValueError("Password must include at least one special character.")
+    return value
 
 
 # --- Auth ---
@@ -9,6 +23,24 @@ class RegisterRequest(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     email: EmailStr
     password: str = Field(min_length=12, max_length=128)
+    confirm_password: str | None = Field(default=None, min_length=1, max_length=128)
+    accepted_terms: bool | None = None
+
+    @field_validator("full_name")
+    @classmethod
+    def check_full_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Account Name / Alias must be at least 2 characters.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def check_registration_constraints(self) -> "RegisterRequest":
+        if self.confirm_password is not None and self.password != self.confirm_password:
+            raise ValueError("Passwords do not match.")
+        if self.accepted_terms is not None and not self.accepted_terms:
+            raise ValueError("You must agree to the Terms & Conditions and Privacy Policy.")
+        return self
 
 
 class LoginRequest(BaseModel):
@@ -24,9 +56,34 @@ class ForgotPasswordRequest(BaseModel):
     email: EmailStr
 
 
+class VerifyResetOtpRequest(BaseModel):
+    email: EmailStr
+    otp: str = Field(min_length=6, max_length=6)
+
+    @field_validator("otp")
+    @classmethod
+    def check_six_digit_otp(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) != 6 or not cleaned.isdigit():
+            raise ValueError("OTP must be a 6-digit numeric code.")
+        return cleaned
+
+
 class ResetPasswordRequest(BaseModel):
-    token: str = Field(min_length=20)
-    new_password: str = Field(min_length=12, max_length=128)
+    reset_token: str = Field(min_length=20, max_length=256)
+    new_password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_password_complexity(cls, value: str) -> str:
+        return _validate_strong_password(value)
+
+    @model_validator(mode="after")
+    def check_confirmation_match(self) -> "ResetPasswordRequest":
+        if self.new_password != self.confirm_password:
+            raise ValueError("Confirmation password does not match the new password.")
+        return self
 
 
 class UserPublic(BaseModel):

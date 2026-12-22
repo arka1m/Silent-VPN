@@ -38,6 +38,20 @@ def test_env_example_uses_placeholder_secrets_only():
     assert "JWT_SECRET_KEY=CHANGE_ME" in env_example
     assert "POSTGRES_PASSWORD=CHANGE_ME" in env_example
     assert "NODE_AGENT_SHARED_SECRET=CHANGE_ME" in env_example
+    for key in ("SMTP_HOST=", "SMTP_PORT=", "SMTP_USERNAME=", "SMTP_PASSWORD=", "SMTP_FROM_EMAIL="):
+        assert key in env_example
+    assert "smtp.gmail.com" not in env_example.lower()
+    assert "@gmail.com" not in env_example.lower()
+
+
+def test_forgot_password_never_exposes_dev_reset_token_or_recovery_key():
+    forgot_src = (ROOT_DIR / "frontend" / "src" / "pages" / "ForgotPasswordPage.tsx").read_text(encoding="utf-8")
+    reset_src = (ROOT_DIR / "frontend" / "src" / "pages" / "ResetPasswordPage.tsx").read_text(encoding="utf-8")
+    flow_src = (ROOT_DIR / "frontend" / "src" / "components" / "ForgotPasswordFlow.tsx").read_text(encoding="utf-8")
+    api_client_src = (ROOT_DIR / "frontend" / "src" / "services" / "apiClient.ts").read_text(encoding="utf-8")
+    for text in (forgot_src, reset_src, flow_src, api_client_src):
+        assert "dev_reset_token" not in text
+        assert "Recovery Token" not in text
 
 
 def test_desktop_cli_generates_valid_32byte_curve25519_keypair():
@@ -237,4 +251,24 @@ def test_desktop_packaging_uses_least_privilege_and_release_signing_pipeline():
     assert "npx --prefix" not in wf_text
     assert "npm run typecheck" in wf_text
     assert "build-windows" in wf_text and "build-linux" in wf_text and "build-macos" in wf_text
+
+
+def test_pages_workflow_gates_deployment_on_tests_and_secret_scan():
+    pages_wf = (ROOT_DIR / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
+    assert "test:" in pages_wf
+    assert "needs: test" in pages_wf
+    assert "needs: build" in pages_wf
+    assert "pytest -v backend/tests/test_api.py tests/test_security_and_agent.py" in pages_wf
+    assert "npm test" in pages_wf
+    assert "git ls-files" in pages_wf
+
+
+def test_render_blueprint_uses_safe_secret_placeholders():
+    render_yaml = (ROOT_DIR / "render.yaml").read_text(encoding="utf-8")
+    assert "healthCheckPath: /api/v1/health" in render_yaml
+    assert "generateValue: true" in render_yaml
+    assert "sync: false" in render_yaml
+    assert "https://arka1m.github.io" in render_yaml
+    assert "postgresql+psycopg://" not in render_yaml  # Provided via fromDatabase connectionString + normalized in database.py
+
 

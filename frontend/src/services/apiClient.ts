@@ -90,6 +90,20 @@ async function apiRequest<T>(
       headers,
       signal: options.signal ?? controller?.signal,
     });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error(`Request to SILENT VPN server (${API_BASE_URL}) timed out. Please try again.`);
+    }
+    if (
+      err instanceof TypeError ||
+      (err instanceof Error &&
+        /failed to fetch|networkerror|load failed|network request failed/i.test(err.message))
+    ) {
+      throw new Error(
+        `Unable to reach SILENT VPN backend server (${API_BASE_URL}). Verify the backend service is running.`
+      );
+    }
+    throw err;
   } finally {
     if (timer !== undefined) window.clearTimeout(timer);
   }
@@ -115,9 +129,13 @@ async function apiRequest<T>(
   const body = isJson ? await response.json() : null;
 
   if (!response.ok) {
+    const rawArrayMsg =
+      body && Array.isArray(body.detail) && typeof body.detail[0]?.msg === 'string'
+        ? String(body.detail[0].msg).replace(/^Value error,\s*/i, '')
+        : null;
     const detail =
       (body && typeof body.detail === 'string' && body.detail) ||
-      (body && Array.isArray(body.detail) && body.detail[0]?.msg) ||
+      rawArrayMsg ||
       `Request failed (HTTP ${response.status})`;
     throw new Error(detail);
   }
@@ -222,6 +240,8 @@ export function registerAccount(payload: {
   full_name: string;
   email: string;
   password: string;
+  confirm_password?: string;
+  accepted_terms?: boolean;
 }): Promise<AuthSession> {
   return apiRequest<AuthSession>('/auth/register', {
     method: 'POST',
@@ -257,17 +277,43 @@ export function logoutAccount(refreshToken: string, accessToken: string): Promis
   );
 }
 
-export function requestPasswordReset(email: string): Promise<{ message: string; dev_reset_token?: string }> {
-  return apiRequest<{ message: string; dev_reset_token?: string }>('/auth/forgot-password', {
-    method: 'POST',
-    body: JSON.stringify({ email }),
-  });
+export function requestPasswordReset(
+  email: string
+): Promise<{ message: string; cooldown_seconds: number; expires_in_seconds: number }> {
+  return apiRequest<{ message: string; cooldown_seconds: number; expires_in_seconds: number }>(
+    '/auth/forgot-password',
+    {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }
+  );
 }
 
-export function submitPasswordReset(token: string, newPassword: string): Promise<{ status: string }> {
+export function verifyPasswordResetOtp(
+  email: string,
+  otp: string
+): Promise<{ verified: boolean; reset_token: string; expires_in_seconds: number }> {
+  return apiRequest<{ verified: boolean; reset_token: string; expires_in_seconds: number }>(
+    '/auth/verify-reset-otp',
+    {
+      method: 'POST',
+      body: JSON.stringify({ email, otp }),
+    }
+  );
+}
+
+export function submitPasswordReset(
+  resetToken: string,
+  newPassword: string,
+  confirmPassword: string
+): Promise<{ status: string }> {
   return apiRequest<{ status: string }>('/auth/reset-password', {
     method: 'POST',
-    body: JSON.stringify({ token, new_password: newPassword }),
+    body: JSON.stringify({
+      reset_token: resetToken,
+      new_password: newPassword,
+      confirm_password: confirmPassword,
+    }),
   });
 }
 

@@ -9,6 +9,21 @@ from app.models.entities import AuditLog, User
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+def _resolve_active_user(token: str, db: Session) -> User | None:
+    """Validates JWT access token signature, expiry, active status, and token_version."""
+    try:
+        payload = decode_access_token(token)
+        user_id = int(payload["sub"])
+        token_ver = int(payload.get("tv", 1))
+    except (jwt.InvalidTokenError, KeyError, ValueError):
+        return None
+
+    user = db.get(User, user_id)
+    if user is None or not user.is_active or int(user.token_version) != token_ver:
+        return None
+    return user
+
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
@@ -18,20 +33,11 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication credentials were not provided.",
         )
-    try:
-        payload = decode_access_token(credentials.credentials)
-        user_id = int(payload["sub"])
-    except (jwt.InvalidTokenError, KeyError, ValueError) as exc:
+    user = _resolve_active_user(credentials.credentials, db)
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired access token.",
-        ) from exc
-
-    user = db.get(User, user_id)
-    if user is None or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Account is disabled or no longer exists.",
         )
     return user
 
@@ -42,16 +48,7 @@ def get_optional_current_user(
 ) -> User | None:
     if credentials is None or not credentials.credentials:
         return None
-    try:
-        payload = decode_access_token(credentials.credentials)
-        user_id = int(payload["sub"])
-    except (jwt.InvalidTokenError, KeyError, ValueError):
-        return None
-
-    user = db.get(User, user_id)
-    if user is None or not user.is_active:
-        return None
-    return user
+    return _resolve_active_user(credentials.credentials, db)
 
 
 def require_admin(current_user: User = Depends(get_current_user)) -> User:

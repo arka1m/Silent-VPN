@@ -17,6 +17,7 @@ import { LoginPage } from './pages/LoginPage';
 import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
 import { PricingPage } from './pages/PricingPage';
 import { RegisterPage } from './pages/RegisterPage';
+import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { SecuritySettingsPage } from './pages/SecuritySettingsPage';
 import { SubscriptionPage } from './pages/SubscriptionPage';
 import { TermsPage } from './pages/TermsPage';
@@ -60,6 +61,7 @@ export const AppRoutes: React.FC = () => (
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/dashboard/security" element={<SecuritySettingsPage />} />
           <Route path="/dashboard/devices" element={<DevicesPage />} />

@@ -16,6 +16,7 @@ class SlidingWindowLimiter:
     def __init__(self) -> None:
         self._lock = Lock()
         self._buckets: dict[str, deque[float]] = defaultdict(deque)
+        self._cooldowns: dict[str, float] = {}
         self._redis_client = None
         settings = get_settings()
         if settings.redis_url and redis is not None:
@@ -25,6 +26,32 @@ class SlidingWindowLimiter:
                 self._redis_client = client
             except Exception:
                 self._redis_client = None
+
+    def get_cooldown_remaining(self, key: str) -> int:
+        now = time.time()
+        if self._redis_client is not None:
+            try:
+                ttl = int(self._redis_client.ttl(f"cd:{key}"))
+                return max(0, ttl)
+            except Exception:
+                pass
+        with self._lock:
+            until = self._cooldowns.get(key, 0.0)
+            if until <= now:
+                self._cooldowns.pop(key, None)
+                return 0
+            return max(1, int(until - now + 0.999))
+
+    def start_cooldown(self, key: str, cooldown_seconds: int) -> None:
+        now = time.time()
+        if self._redis_client is not None:
+            try:
+                self._redis_client.setex(f"cd:{key}", cooldown_seconds, "1")
+                return
+            except Exception:
+                pass
+        with self._lock:
+            self._cooldowns[key] = now + cooldown_seconds
 
     def check(self, key: str, limit: int, window_seconds: int) -> None:
         now = time.time()
@@ -64,14 +91,24 @@ class SlidingWindowLimiter:
     def reset(self) -> None:
         with self._lock:
             self._buckets.clear()
+            self._cooldowns.clear()
 
 
 rate_limiter = SlidingWindowLimiter()
 
 
+def get_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    if forwarded:
+        first_hop = forwarded.split(",", 1)[0].strip()
+        if first_hop:
+            return first_hop
+    return request.client.host if request.client else "unknown"
+
+
 def enforce_rate_limit(scope: str, limit: int = 15, window_seconds: int = 60):
     def _dependency(request: Request) -> None:
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = get_client_ip(request)
         rate_limiter.check(f"{scope}:{client_ip}", limit=limit, window_seconds=window_seconds)
 
     return _dependency

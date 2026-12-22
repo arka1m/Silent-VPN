@@ -69,6 +69,101 @@ describe('SILENT VPN Frontend', () => {
     expect(await screen.findByText(/Backend offline/i)).toBeInTheDocument();
   });
 
+  it('validates registration fields (mismatch, invalid email, short password, terms) and redirects to login on success', async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+
+      if (target.endsWith('/auth/register')) {
+        if (body.email === 'duplicate@silentvpn.local') {
+          return new Response(JSON.stringify({ detail: 'An account with this email already exists.' }), {
+            status: 409,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: 'reg-jwt',
+            refresh_token: 'reg-refresh',
+            expires_in: 1800,
+            user: {
+              id: 42,
+              full_name: body.full_name,
+              email: body.email,
+              role: 'user',
+              plan_tier: 'free',
+              is_active: true,
+              created_at: new Date().toISOString(),
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (target.endsWith('/auth/login')) {
+        return new Response(
+          JSON.stringify({
+            access_token: 'login-jwt',
+            refresh_token: 'login-refresh',
+            expires_in: 1800,
+            user: {
+              id: 42,
+              full_name: 'New Alias',
+              email: body.email,
+              role: 'user',
+              plan_tier: 'free',
+              is_active: true,
+              created_at: new Date().toISOString(),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    renderAtRoute('/register');
+
+    // Invalid email check
+    await user.type(screen.getByLabelText(/Account Name/i), 'New Alias');
+    await user.type(screen.getByLabelText(/Email Address/i), 'not-an-email');
+    await user.type(screen.getByLabelText(/^Master Password/i), 'StrongPass!2026');
+    await user.type(screen.getByLabelText(/Confirm Password/i), 'StrongPass!2026');
+    await user.click(screen.getByRole('button', { name: /Create Account/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/valid email/i);
+
+    // Mismatched password check & show/hide toggle
+    await user.clear(screen.getByLabelText(/Email Address/i));
+    await user.type(screen.getByLabelText(/Email Address/i), 'newuser@silentvpn.local');
+    await user.clear(screen.getByLabelText(/Confirm Password/i));
+    await user.type(screen.getByLabelText(/Confirm Password/i), 'DifferentPass!2026');
+    await user.click(screen.getByRole('button', { name: /Show master entry/i }));
+    expect(screen.getByLabelText(/^Master Password/i)).toHaveAttribute('type', 'text');
+    await user.click(screen.getByRole('button', { name: /Create Account/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Passwords do not match/i);
+
+    // Unchecked Terms check
+    await user.clear(screen.getByLabelText(/Confirm Password/i));
+    await user.type(screen.getByLabelText(/Confirm Password/i), 'StrongPass!2026');
+    await user.click(screen.getByRole('button', { name: /Create Account/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Terms & Conditions/i);
+
+    // Valid submit -> success message & redirect to Login with prefilled email
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: /Create Account/i }));
+    expect(await screen.findByRole('status')).toHaveTextContent(/Account created successfully/i);
+
+    await user.click(screen.getByRole('button', { name: /Continue to Login/i }));
+    expect(await screen.findByRole('heading', { name: /Sign In to SILENT VPN/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Email Address/i)).toHaveValue('newuser@silentvpn.local');
+  });
+
   it('generates valid 44-character Base64 Curve25519 WireGuard keys locally', () => {
     const kp1 = generateWireGuardKeyPair();
     const kp2 = generateWireGuardKeyPair();
@@ -85,7 +180,8 @@ describe('SILENT VPN Frontend', () => {
       ['/pricing', /Simple, Transparent Privacy Plans/i],
       ['/download', /Download SILENT VPN/i],
       ['/login', /Sign In to SILENT VPN/i],
-      ['/forgot-password', /Reset Account Password/i],
+      ['/forgot-password', /^Forgot Password$/i],
+      ['/reset-password', /^Forgot Password$/i],
       ['/dashboard/security', /Security.*Anti-Leak Controls/i],
       ['/dashboard/devices', /Connected Devices & Stealth Transport Keys/i],
       ['/dashboard/subscription', /Subscription & Plan Management/i],
@@ -185,5 +281,94 @@ describe('SILENT VPN Frontend', () => {
     await expect(fetchMyDevices('bad-jwt')).rejects.toThrow(/Invalid or expired access token/i);
     expect(always401).toHaveBeenCalledTimes(2);
     setAuthTokenHandlers(null);
+  });
+
+  it('completes 6-digit email OTP verification and password reset flow without recovery keys', async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+
+      if (target.endsWith('/auth/forgot-password')) {
+        return new Response(
+          JSON.stringify({
+            message: 'If an account exists for that email address, a 6-digit verification OTP has been sent.',
+            cooldown_seconds: 60,
+            expires_in_seconds: 300,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (target.endsWith('/auth/verify-reset-otp')) {
+        if (body.otp !== '482910') {
+          return new Response(
+            JSON.stringify({ detail: 'Invalid verification OTP.' }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            verified: true,
+            reset_token: 'verified-otp-session-token-0123456789',
+            expires_in_seconds: 300,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (target.endsWith('/auth/reset-password')) {
+        expect(body.reset_token).toBe('verified-otp-session-token-0123456789');
+        return new Response(JSON.stringify({ status: 'password_updated' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      return new Response(JSON.stringify({ detail: 'Not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+
+    // 1. Enter email & send OTP (no Recovery Keys ever shown)
+    renderAtRoute('/forgot-password');
+    expect(screen.queryByText(/Recovery Token/i)).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText(/Registered Email Address/i), 'alice@example.com');
+    await user.click(screen.getByRole('button', { name: /Send Verification OTP/i }));
+
+    // 2. Verify OTP screen rejects invalid OTP and displays resend cooldown
+    expect(await screen.findByRole('heading', { name: /Verify Email OTP/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Resend OTP in \d+s/i })).toBeDisabled();
+
+    await user.type(screen.getByLabelText(/6-Digit Verification OTP/i), '000000');
+    await user.click(screen.getByRole('button', { name: /^Verify OTP$/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Invalid verification OTP/i);
+
+    await user.clear(screen.getByLabelText(/6-Digit Verification OTP/i));
+    await user.type(screen.getByLabelText(/6-Digit Verification OTP/i), '482910');
+    await user.click(screen.getByRole('button', { name: /^Verify OTP$/i }));
+
+    // 3. New Password screen shows strength meter, show/hide toggle, and validates mismatch
+    expect(await screen.findByRole('heading', { name: /Create New Password/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Password strength meter/i)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/^New Password$/i), 'Str0ng!Pass');
+    await user.type(screen.getByLabelText(/^Confirm New Password$/i), 'Mismatch!99');
+    await user.click(screen.getByRole('button', { name: /Update Password/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/do not match/i);
+
+    await user.click(screen.getByRole('button', { name: /Show new password/i }));
+    expect(screen.getByLabelText(/^New Password$/i)).toHaveAttribute('type', 'text');
+
+    await user.clear(screen.getByLabelText(/^Confirm New Password$/i));
+    await user.type(screen.getByLabelText(/^Confirm New Password$/i), 'Str0ng!Pass');
+    await user.click(screen.getByRole('button', { name: /Update Password/i }));
+
+    // 4. Done screen redirects/continues to login cleanly
+    expect(await screen.findByRole('heading', { name: /Password Reset Successful/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Continue to Login/i })).toBeInTheDocument();
   });
 });

@@ -16,7 +16,13 @@ interface AuthContextValue {
   isLoading: boolean;
   recentEmails: string[];
   login: (email: string, password: string, remember?: boolean) => Promise<UserProfile>;
-  register: (fullName: string, email: string, password: string) => Promise<UserProfile>;
+  register: (
+    fullName: string,
+    email: string,
+    password: string,
+    confirmPassword?: string,
+    acceptedTerms?: boolean
+  ) => Promise<UserProfile>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -214,12 +220,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const register = useCallback(
-    async (fullName: string, email: string, password: string): Promise<UserProfile> => {
-      const session = await registerAccount({ full_name: fullName, email, password });
-      persistSession(session, true);
+    async (
+      fullName: string,
+      email: string,
+      password: string,
+      confirmPassword?: string,
+      acceptedTerms?: boolean
+    ): Promise<UserProfile> => {
+      const session = await registerAccount({
+        full_name: fullName,
+        email,
+        password,
+        confirm_password: confirmPassword ?? password,
+        accepted_terms: acceptedTerms ?? true,
+      });
+      setRecentEmails(saveRecentEmail(session.user.email));
       return session.user;
     },
-    [persistSession]
+    []
   );
 
   const logout = useCallback(async () => {

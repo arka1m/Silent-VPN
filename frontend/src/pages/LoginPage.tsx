@@ -1,12 +1,22 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { AlertCircle, Eye, EyeOff, Lock } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { AlertCircle, CheckCircle2, Eye, EyeOff, Lock } from 'lucide-react';
 import { SilentLogo } from '../components/SilentLogo';
 import { useAuth } from '../context/AuthContext';
 
+interface LoginLocationState {
+  registeredEmail?: string;
+  registeredNotice?: string;
+}
+
+const EMAIL_PATTERN = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[A-Za-z]{2,}$/;
+
 export const LoginPage: React.FC = () => {
   const { login, recentEmails } = useAuth();
-  const [email, setEmail] = useState(() => recentEmails[0] ?? '');
+  const location = useLocation();
+  const locState = (location.state as LoginLocationState | null) ?? null;
+
+  const [email, setEmail] = useState(() => locState?.registeredEmail || recentEmails[0] || '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
@@ -18,7 +28,8 @@ export const LoginPage: React.FC = () => {
     e.preventDefault();
     setError(null);
 
-    if (!email.trim().includes('@')) {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(cleanEmail)) {
       setError('Enter a valid email address.');
       return;
     }
@@ -29,7 +40,7 @@ export const LoginPage: React.FC = () => {
 
     setSubmitting(true);
     try {
-      const profile = await login(email.trim(), password, rememberMe);
+      const profile = await login(cleanEmail, password, rememberMe);
       navigate(profile.role === 'admin' ? '/admin' : '/dashboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to reach authentication server.');
@@ -48,6 +59,16 @@ export const LoginPage: React.FC = () => {
             JWT authentication backed by FastAPI &amp; Argon2id
           </p>
         </div>
+
+        {locState?.registeredNotice && (
+          <div
+            role="status"
+            className="mb-4 flex items-start gap-2 rounded-xl border border-[#00ff88]/35 bg-[#00ff88]/10 p-3 text-xs text-emerald-200"
+          >
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#00ff88]" />
+            <span>{locState.registeredNotice}</span>
+          </div>
+        )}
 
         {recentEmails.length > 0 && (
           <div className="mb-4">
